@@ -166,27 +166,6 @@ function findButton(label) {
   }
   return hits.length === 1 ? hits[0] : null;
 }
-function paint(el) {
-  var old = document.getElementById('myappx-field-assist');
-  if (old && old.parentNode) old.parentNode.removeChild(old);
-  if (!el) return false;
-  var rect = el.getBoundingClientRect();
-  var box = document.createElement('div');
-  box.id = 'myappx-field-assist';
-  box.setAttribute('aria-hidden', 'true');
-  box.style.position = 'fixed';
-  box.style.left = rect.left + 'px';
-  box.style.top = rect.top + 'px';
-  box.style.width = Math.max(rect.width, 8) + 'px';
-  box.style.height = Math.max(rect.height, 8) + 'px';
-  box.style.pointerEvents = 'none';
-  box.style.border = '2px solid #c45c26';
-  box.style.borderRadius = '2px';
-  box.style.boxSizing = 'border-box';
-  box.style.zIndex = '30000';
-  document.body.appendChild(box);
-  return true;
-}
 function read() {
   return collect();
 }
@@ -215,14 +194,16 @@ function showTab(spec) {
   }
   return {ok: false};
 }
-function scrollField(spec) {
+function bringIntoView(spec) {
   var el = findField(spec || {}) || findButton(spec && spec.label);
   if (el && el.scrollIntoView) el.scrollIntoView({block: 'center', inline: 'nearest'});
-  return {ok: !!el};
+  return el;
+}
+function scrollField(spec) {
+  return {ok: !!bringIntoView(spec)};
 }
 function highlight(spec) {
-  var el = findField(spec || {}) || findButton(spec && spec.label);
-  return {ok: true, highlighted: paint(el)};
+  return {ok: true, highlighted: !!bringIntoView(spec)};
 }
 function setText(spec) {
   var el = findField(spec || {});
