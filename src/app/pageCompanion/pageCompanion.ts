@@ -151,7 +151,8 @@ export class PageCompanion {
                 instanceName: action.instanceName ?? '',
                 label: action.label ?? '',
             }) as {ok?: boolean} | null;
-            return {ok: !!moved && moved.ok !== false, kind: 'assist', highlighted: false};
+            const found = !!moved && moved.ok !== false;
+            return {ok: found, kind: 'assist', highlighted: found};
         }
         const painted = await this.zkCall(page.webContents, 'highlight', {
             instanceName: action.instanceName ?? '',
