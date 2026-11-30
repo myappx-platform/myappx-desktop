@@ -257,6 +257,9 @@ export const PAGE_SNAPSHOT = 'page-snapshot';
 export const PAGE_ACT = 'page-act';
 export const PAGE_ASSIST = 'page-assist';
 export const PAGE_RECORD = 'page-record';
+export const PAGE_REPLAY = 'page-replay';
+export const PAGE_OBSERVE = 'page-observe';
+export const PAGE_CAPTURE_STEPS = 'page-capture-steps';
 
 // View limit events
 export const VIEW_LIMIT_UPDATED = 'view-limit-updated';

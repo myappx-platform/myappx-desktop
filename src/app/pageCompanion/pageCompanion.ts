@@ -4,7 +4,6 @@
 import {spawn, type ChildProcessWithoutNullStreams} from 'child_process';
 import type {WebContents} from 'electron';
 
-import TabManager from 'app/tabs/tabManager';
 import {Logger} from 'common/log';
 
 import {readCdpPort} from './cdpPort';
@@ -14,6 +13,19 @@ import {pickTabIndex, tabIsCurrent} from './tabPick';
 import {parseFieldList, zkInvoke, type ZkField} from './zkFields';
 
 const log = new Logger('PageCompanion');
+
+type CurrentTab = {
+    currentURL?: {href: string} | null;
+    getWebContentsView: () => {webContents: WebContents};
+};
+
+// TabManager imports WebContentsManager, which imports the page recorder, which imports this
+// module. The reader is bound from the main process after both modules have loaded.
+let readCurrentTab: () => CurrentTab | undefined | null = () => undefined;
+
+export function bindCurrentTab(read: () => CurrentTab | undefined | null): void {
+    readCurrentTab = read;
+}
 
 type PageReport = {
     ok: boolean;
@@ -234,7 +246,7 @@ export class PageCompanion {
     }
 
     private activeWebui(): {url: string; title: string; webContents: WebContents} | undefined {
-        const view = TabManager.getCurrentActiveTabView();
+        const view = readCurrentTab();
         const current = view?.currentURL;
         if (!current) {
             return undefined;

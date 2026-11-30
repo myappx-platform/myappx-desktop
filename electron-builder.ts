@@ -74,10 +74,35 @@ const config = {
         {
             from: 'resources/page-companion/node_modules',
             to: 'page-companion/node_modules',
+            // Types, source maps and changelogs are a third of the tree and none of it is read
+            // at run time. The companion is copied into every artifact, so this is paid for on
+            // each platform and each architecture.
+            filter: [
+                '**/*',
+                '!**/*.map',
+                '!**/*.md',
+                '!**/*.d.ts',
+                '!**/*.d.mts',
+                '!**/*.d.cts',
+                '!**/*.ts',
+                '!**/*.tsbuildinfo',
+            ],
         },
         {
             from: 'resources/page-companion/host/node.exe',
             to: 'page-companion/host/node.exe',
+        },
+        {
+            from: 'resources/page-companion/stagehand-host.mjs',
+            to: 'page-companion/stagehand-host.mjs',
+        },
+        {
+            from: 'resources/page-companion/stagehandRules.js',
+            to: 'page-companion/stagehandRules.js',
+        },
+        {
+            from: 'resources/page-companion/serverLlmClient.js',
+            to: 'page-companion/serverLlmClient.js',
         },
     ],
     protocols: [

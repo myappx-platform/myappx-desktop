@@ -40,6 +40,34 @@ export function resolveNodeHost(roots: string[]): string | undefined {
             return host;
         }
     }
+    // setup-page-companion only downloads a win-x64 binary. On macOS and Linux the bundled host
+    // is absent, and without this the page companion reported "not available" on a machine that
+    // has a perfectly good node on PATH.
+    return nodeOnPath();
+}
+
+let cachedPathNode: string | null | undefined;
+
+function nodeOnPath(): string | undefined {
+    if (cachedPathNode !== undefined) {
+        return cachedPathNode || undefined;
+    }
+    cachedPathNode = null;
+    const name = process.platform === 'win32' ? 'node.exe' : 'node';
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+        if (!dir) {
+            continue;
+        }
+        const candidate = path.join(dir, name);
+        try {
+            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                cachedPathNode = candidate;
+                return candidate;
+            }
+        } catch {
+            // A PATH entry that cannot be read is not an error; the next one may resolve.
+        }
+    }
     return undefined;
 }
 
@@ -67,16 +95,46 @@ export function resolveMcpCli(roots: string[]): string | undefined {
     return undefined;
 }
 
+export function resolveStagehandHost(roots: string[]): string | undefined {
+    for (const root of roots) {
+        const script = path.join(root, 'stagehand-host.mjs');
+        if (fs.existsSync(script)) {
+            return script;
+        }
+    }
+    return undefined;
+}
+
 export function mcpLaunch(cli: string, port: string, nodeHost: string, env: NodeJS.ProcessEnv): McpLaunch {
     const childEnv: NodeJS.ProcessEnv = {
         ...env,
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
     };
     delete childEnv.ELECTRON_RUN_AS_NODE;
+    delete childEnv.MYAPPX_STAGEHAND_API_KEY;
     return {
         command: nodeHost,
         args: [cli, '--cdp-endpoint', `http://127.0.0.1:${port}`],
         cwd: path.resolve(cli, '../../../..'),
+        env: childEnv,
+    };
+}
+
+/**
+ * The host child. Neither it nor the Playwright child needs a capture credential: the one
+ * inference a capture makes is forwarded to the server, which holds the provider key.
+ */
+export function stagehandLaunch(script: string, nodeHost: string, env: NodeJS.ProcessEnv): McpLaunch {
+    const childEnv: NodeJS.ProcessEnv = {
+        ...env,
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
+    };
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+    delete childEnv.MYAPPX_STAGEHAND_API_KEY;
+    return {
+        command: nodeHost,
+        args: [script],
+        cwd: path.dirname(script),
         env: childEnv,
     };
 }

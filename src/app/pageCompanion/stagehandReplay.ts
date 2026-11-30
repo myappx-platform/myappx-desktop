@@ -1,0 +1,118 @@
+// Copyright (c) 2016-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import {readCdpPort} from './cdpPort';
+import pageCompanion from './pageCompanion';
+import stagehandHost from './stagehandHost';
+
+type FrozenAction = {
+    description?: string;
+    method?: string;
+    selector?: string;
+    arguments?: string[];
+    seq?: number;
+};
+
+type PageReport = {
+    ok: boolean;
+    title?: string;
+    text?: string;
+    error?: string;
+    message?: string;
+    actions?: FrozenAction[];
+    steps?: Array<{seq: number; ok: boolean; description?: string; error?: string}>;
+    extractError?: string;
+};
+
+export type ReplayBody = {
+    actions: FrozenAction[];
+    variables?: Record<string, string>;
+};
+
+function preferredUrl(): string {
+    // The tab reader is bound by the main process, so this module does not import TabManager and
+    // does not add a second edge to the pageCompanion -> tabManager cycle.
+    try {
+        return pageCompanion.webuiUrl() || '';
+    } catch {
+        return '';
+    }
+}
+
+function asReport(value: unknown): PageReport {
+    if (!value || typeof value !== 'object') {
+        return {ok: false, error: 'step failed'};
+    }
+    return value as PageReport;
+}
+
+/**
+ * One attach replays every frozen action and returns the window caption and grid rows.
+ * The main process does not load Stagehand, and a replay never calls a model.
+ */
+export async function replayFrozen(body: ReplayBody): Promise<PageReport> {
+    const port = readCdpPort();
+    if (!port) {
+        return {ok: false, error: 'cdp is not open'};
+    }
+    const result = await stagehandHost.call('stagehand.run', {
+        actions: body.actions || [],
+        variables: body.variables || {},
+        port,
+        preferredUrl: preferredUrl(),
+    });
+    return asReport(result);
+}
+
+/**
+ * Record the steps the user performs in the open webui window.
+ * <p>
+ * No model is involved: the page reports the controls that were touched and this returns them
+ * as frozen actions. The plugin decides whether they may be saved.
+ */
+export async function recordSteps(body: {durationMs?: number; slot?: string}): Promise<PageReport> {
+    const port = readCdpPort();
+    if (!port) {
+        return {ok: false, error: 'cdp is not open', actions: []};
+    }
+    const result = await stagehandHost.call('stagehand.record', {
+        port,
+        preferredUrl: preferredUrl(),
+        durationMs: body && body.durationMs ? body.durationMs : undefined,
+        slot: body && body.slot ? body.slot : '',
+    });
+    return asReport(result);
+}
+
+export type ObserveBody = {
+    instruction: string;
+    /** Absolute URL of the plugin endpoint that runs the one capture inference. */
+    endpoint: string;
+    /** Short-lived session token for this capture. Never logged. */
+    token: string;
+};
+
+/**
+ * One observe of the open webui page.
+ * <p>
+ * The inference runs on the server, so the model key never enters this process: the request carries
+ * the caller's short-lived token instead, and the server uses the credential it already holds. The
+ * host builds the page's accessibility tree here and sends only text.
+ */
+export async function observeSurface(body: ObserveBody): Promise<PageReport> {
+    const port = readCdpPort();
+    if (!port) {
+        return {ok: false, error: 'cdp is not open'};
+    }
+    if (!body || !body.endpoint || !body.token) {
+        return {ok: false, error: 'capture model is not configured'};
+    }
+    const result = await stagehandHost.call('stagehand.observe', {
+        instruction: body.instruction,
+        port,
+        preferredUrl: preferredUrl(),
+        endpoint: body.endpoint,
+        token: body.token,
+    });
+    return asReport(result);
+}

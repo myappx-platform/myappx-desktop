@@ -14,10 +14,13 @@ import MainWindow from 'app/mainWindow/mainWindow';
 import MenuManager from 'app/menus';
 import NavigationManager from 'app/navigationManager';
 import {applyCdpPort, chooseCdpPort} from 'app/pageCompanion/cdpPort';
-import pageCompanion from 'app/pageCompanion/pageCompanion';
+import pageCompanion, {bindCurrentTab} from 'app/pageCompanion/pageCompanion';
+import stagehandHost from 'app/pageCompanion/stagehandHost';
+import {observeSurface, recordSteps, replayFrozen} from 'app/pageCompanion/stagehandReplay';
 import pageRecorder, {shutdownPageRecorder} from 'app/pageCompanion/pageRecorderHost';
 import {setupBadge} from 'app/system/badge';
 import Tray from 'app/system/tray/tray';
+import TabManager from 'app/tabs/tabManager';
 import WebContentsManager from 'app/views/webContentsManager';
 import {
     QUIT,
@@ -38,7 +41,10 @@ import {
     GET_APP_INFO,
     PAGE_ACT,
     PAGE_ASSIST,
+    PAGE_CAPTURE_STEPS,
+    PAGE_OBSERVE,
     PAGE_RECORD,
+    PAGE_REPLAY,
     PAGE_SNAPSHOT,
     SHOW_SETTINGS_WINDOW,
     DEVELOPER_MODE_UPDATED,
@@ -52,7 +58,7 @@ import {MYAPPX_PROTOCOL} from 'common/constants';
 import {Logger} from 'common/log';
 import ServerManager from 'common/servers/serverManager';
 import {parseURL} from 'common/utils/url';
-import {ipcValidate, pageActSchema, pageAssistSchema, pageRecordSchema} from 'common/Validator';
+import {ipcValidate, pageActSchema, pageAssistSchema, pageCaptureStepsSchema, pageObserveSchema, pageRecordSchema, pageReplaySchema} from 'common/Validator';
 import AppVersionManager from 'main/AppVersionManager';
 import AutoLauncher from 'main/AutoLauncher';
 import updateManager from 'main/autoUpdater';
@@ -119,6 +125,8 @@ import {
 } from './windows';
 
 const log = new Logger('App.Initialize');
+
+bindCurrentTab(() => TabManager.getCurrentActiveTabView());
 
 /**
  * Main entry point for the application, ensures that everything initializes in the proper order
@@ -221,6 +229,7 @@ function initializeAppEventListeners() {
     app.on('before-quit', handleAppBeforeQuit);
     app.on('will-quit', () => {
         pageCompanion.stop();
+        stagehandHost.stop();
         shutdownPageRecorder().catch(() => undefined);
     });
     app.on('certificate-error', handleAppCertificateError);
@@ -323,6 +332,19 @@ function initializeInterCommunicationEventListeners() {
     ipcMain.handle(PAGE_RECORD, ipcValidate(
         (_event: IpcMainInvokeEvent, action: {op: string; id?: string}) => pageRecorder.handle(action),
         [pageRecordSchema],
+    ));
+    ipcMain.handle(PAGE_REPLAY, ipcValidate(
+        (_event: IpcMainInvokeEvent, body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number}>; variables?: Record<string, string>}) =>
+            replayFrozen(body),
+        [pageReplaySchema],
+    ));
+    ipcMain.handle(PAGE_OBSERVE, ipcValidate(
+        (_event: IpcMainInvokeEvent, body: {instruction: string; endpoint: string; token: string}) => observeSurface(body),
+        [pageObserveSchema],
+    ));
+    ipcMain.handle(PAGE_CAPTURE_STEPS, ipcValidate(
+        (_event: IpcMainInvokeEvent, body: {durationMs?: number; slot?: string}) => recordSteps(body || {}),
+        [pageCaptureStepsSchema],
     ));
 
     if (process.platform !== 'darwin') {

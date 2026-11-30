@@ -1,0 +1,107 @@
+// Copyright (c) 2016-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+/**
+ * The companion host as it actually runs.
+ *
+ * This file is the only test that loads `stagehand-host.mjs` in Node. Everything else mocks the
+ * spawn, which is how a module that cannot be imported at all (a CommonJS file behind a `.mjs`
+ * name, a named import that does not exist) shipped green.
+ */
+
+const path = require('path');
+const fs = require('fs');
+const {spawn, spawnSync} = require('child_process');
+
+const companion = path.join(__dirname, '..', '..', '..', 'resources', 'page-companion');
+const script = path.join(companion, 'stagehand-host.mjs');
+const node = path.join(companion, 'host', process.platform === 'win32' ? 'node.exe' : 'node');
+
+/**
+ * The bundled node and the companion's dependencies are build inputs, not sources: both are
+ * gitignored, so a fresh checkout has neither. A test that spawns the host has nothing to prove
+ * there, and failing would blame the code for a missing download.
+ */
+const runnable = fs.existsSync(script) && fs.existsSync(node) && fs.existsSync(path.join(companion, 'node_modules', '@browserbasehq', 'stagehand'));
+const whenRunnable = runnable ? describe : describe.skip;
+
+/** One request, one reply. Rejects with the host's stderr when it never answers. */
+function ask(request, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(node, [script], {cwd: companion});
+        let stdout = '';
+        let stderr = '';
+        const timer = setTimeout(() => {
+            child.kill();
+            reject(new Error(`no reply; stderr: ${stderr.trim()}`));
+        }, timeoutMs);
+        child.stderr.on('data', (chunk) => {
+            stderr += chunk.toString('utf8');
+        });
+        child.stdout.on('data', (chunk) => {
+            stdout += chunk.toString('utf8');
+            const newline = stdout.indexOf('\n');
+            if (newline >= 0) {
+                clearTimeout(timer);
+                child.kill();
+                resolve(JSON.parse(stdout.slice(0, newline)));
+            }
+        });
+        child.on('exit', (code) => {
+            if (stdout.includes('\n')) {
+                return;
+            }
+            clearTimeout(timer);
+            reject(new Error(`host exited with ${code}; stderr: ${stderr.trim()}`));
+        });
+        child.stdin.write(`${JSON.stringify({jsonrpc: '2.0', id: 1, method: request.method, params: request.params})}\n`);
+    });
+}
+
+whenRunnable('page companion host script', () => {
+    jest.setTimeout(60000);
+
+    it('imports its modules and answers a request', async () => {
+        const reply = await ask({method: 'stagehand.close', params: {}});
+        expect(reply).toEqual({jsonrpc: '2.0', id: 1, result: {ok: true}});
+    });
+
+    it('lets Stagehand adopt the capture client, and refuses it in model', () => {
+        // Real Node, real Stagehand: a client in `model` makes the library ask the environment for
+        // a provider key and throw, so this is the only place the wiring can be proven.
+        const probe = [
+            "import {inferenceOptions} from './serverLlmClient.js';",
+            "import {Stagehand} from '@browserbasehq/stagehand';",
+            "const client = {type: 'openai', modelName: 'server/deepseek', hasVision: false, clientOptions: {}};",
+            "const base = {env: 'LOCAL', disableAPI: true, verbose: 0, disablePino: true, logger: () => undefined};",
+            "const ok = new Stagehand({...base, ...inferenceOptions(client, 'openai/deepseek-flash')});",
+            "let rejected = '';",
+            'try { new Stagehand({...base, model: client}); } catch (error) { rejected = error.message; }',
+            'process.stdout.write(JSON.stringify({',
+            '  used: ok.llmClient === client, modelName: ok.modelName, disableAPI: ok.disableAPI, rejected,',
+            '}));',
+        ].join('\n');
+        const result = spawnSync(node, ['--input-type=module', '-e', probe], {cwd: companion, encoding: 'utf8'});
+
+        expect(result.stderr).toBe('');
+        expect(JSON.parse(result.stdout)).toEqual({
+            used: true,
+            modelName: 'openai/deepseek-flash',
+            disableAPI: true,
+            rejected: expect.stringMatching(/not currently supported/i),
+        });
+    });
+
+    it('refuses an observation with no capture configuration', async () => {
+        const reply = await ask({method: 'stagehand.observe', params: {instruction: 'the name field'}});
+        expect(reply.result).toEqual({ok: false, error: 'capture model is not configured'});
+    });
+
+    it('refuses an observation with no cdp port', async () => {
+        const reply = await ask({
+            method: 'stagehand.observe',
+            params: {instruction: 'the name field', endpoint: 'https://host/ai/v1/capture/observe', token: '0123456789abcdef'},
+        });
+        expect(reply.result).toEqual({ok: false, error: 'cdp is not open'});
+    });
+});

@@ -1,0 +1,32 @@
+diff --git a/node_modules/@browserbasehq/stagehand/dist/cjs/lib/v3/llm/aisdk.js b/node_modules/@browserbasehq/stagehand/dist/cjs/lib/v3/llm/aisdk.js
+index 1111111..2222222 100644
+--- a/node_modules/@browserbasehq/stagehand/dist/cjs/lib/v3/llm/aisdk.js
++++ b/node_modules/@browserbasehq/stagehand/dist/cjs/lib/v3/llm/aisdk.js
+@@ -172,6 +172,11 @@ class AISdkClient extends LLMClient_js_1.LLMClient {
+                 };
+                 break;
+         }
++        // DeepSeek rejects response_format json_schema. json_object plus the prompt schema is the capture path.
++        if (needsPromptJsonFallback && providerOptions.openai) {
++            providerOptions.openai.structuredOutputs = false;
++            providerOptions.openai.strictJsonSchema = false;
++        }
+         if (options.response_model) {
+             // Log LLM request for generateObject (extract)
+             const llmRequestId = (0, uuid_1.v7)();
+diff --git a/node_modules/@browserbasehq/stagehand/dist/esm/lib/v3/llm/aisdk.js b/node_modules/@browserbasehq/stagehand/dist/esm/lib/v3/llm/aisdk.js
+index 3333333..4444444 100644
+--- a/node_modules/@browserbasehq/stagehand/dist/esm/lib/v3/llm/aisdk.js
++++ b/node_modules/@browserbasehq/stagehand/dist/esm/lib/v3/llm/aisdk.js
+@@ -169,6 +169,11 @@ export class AISdkClient extends LLMClient {
+                 };
+                 break;
+         }
++        // DeepSeek rejects response_format json_schema. json_object plus the prompt schema is the capture path.
++        if (needsPromptJsonFallback && providerOptions.openai) {
++            providerOptions.openai.structuredOutputs = false;
++            providerOptions.openai.strictJsonSchema = false;
++        }
+         if (options.response_model) {
+             // Log LLM request for generateObject (extract)
+             const llmRequestId = uuidv7();

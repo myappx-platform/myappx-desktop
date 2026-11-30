@@ -153,16 +153,27 @@ function findField(spec) {
   if (hits.length !== 1) return null;
   return elementByName(hits[0].instanceName);
 }
-function findButton(label) {
+function matchButtonLabel(label, el) {
   var want = String(label || '').trim().toLowerCase();
-  if (!want) return null;
+  if (!want) return false;
+  var text = clip(el.textContent, 80).toLowerCase();
+  var title = clip(el.getAttribute('title') || '', 80).toLowerCase();
+  var aria = clip(el.getAttribute('aria-label') || '', 80).toLowerCase();
+  var name = clip(el.getAttribute('name') || '', 80).toLowerCase();
+  var cls = classText(el).toLowerCase();
+  if (text === want || title === want || aria === want) return true;
+  var compact = want.replace(/[^a-z0-9]+/g, '');
+  if (!compact) return false;
+  if (name === 'btn' + compact || name === compact) return true;
+  return (' ' + cls + ' ').indexOf(' btn-' + compact + ' ') >= 0;
+}
+function findButton(label) {
   var nodes = document.querySelectorAll('button, .z-button');
   var hits = [];
   for (var i = 0; i < nodes.length; i++) {
     var el = nodes[i];
     if (inCopilot(el) || !visible(el)) continue;
-    var text = clip(el.textContent, 80).toLowerCase();
-    if (text === want) hits.push(el);
+    if (matchButtonLabel(label, el)) hits.push(el);
   }
   return hits.length === 1 ? hits[0] : null;
 }
@@ -261,6 +272,36 @@ function selectLabel(spec) {
   return {ok: true};
 }
 `;
+
+/** Same match as the in-page `matchButtonLabel`: text, tooltip, aria, or `btnRefresh` / `btn-refresh`. */
+export function matchesControlLabel(label: string, probe: {
+    text?: string;
+    title?: string;
+    aria?: string;
+    name?: string;
+    className?: string;
+}): boolean {
+    const want = (label || '').trim().toLowerCase();
+    if (!want) {
+        return false;
+    }
+    const text = (probe.text || '').trim().toLowerCase();
+    const title = (probe.title || '').trim().toLowerCase();
+    const aria = (probe.aria || '').trim().toLowerCase();
+    const name = (probe.name || '').trim().toLowerCase();
+    const cls = (probe.className || '').toLowerCase();
+    if (text === want || title === want || aria === want) {
+        return true;
+    }
+    const compact = want.replace(/[^a-z0-9]+/g, '');
+    if (!compact) {
+        return false;
+    }
+    if (name === `btn${compact}` || name === compact) {
+        return true;
+    }
+    return ` ${cls} `.includes(` btn-${compact} `);
+}
 
 export function columnOf(instanceName: string): string {
     const match = /^([A-Za-z][A-Za-z0-9_]*)0([A-Z][A-Za-z0-9_]*)$/.exec(instanceName || '');

@@ -26,6 +26,14 @@ function installPackages() {
     if (result.status !== 0) {
         throw new Error(`page companion install failed (${result.status || 1})`);
     }
+    const patched = spawnSync('npx', ['patch-package', '--patch-dir', 'patches'], {
+        cwd: dir,
+        stdio: 'inherit',
+        shell: true,
+    });
+    if (patched.status !== 0) {
+        throw new Error(`page companion patch failed (${patched.status || 1})`);
+    }
 }
 
 async function ensureNodeHost() {

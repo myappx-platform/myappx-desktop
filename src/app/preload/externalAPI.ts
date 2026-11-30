@@ -57,7 +57,10 @@ import {
     UPDATE_POPOUT_TITLE_TEMPLATE,
     PAGE_ACT,
     PAGE_ASSIST,
+    PAGE_CAPTURE_STEPS,
+    PAGE_OBSERVE,
     PAGE_RECORD,
+    PAGE_REPLAY,
     PAGE_SNAPSHOT,
 } from 'common/communication';
 
@@ -77,6 +80,9 @@ const desktopAPI: DesktopAPI & {
     pageAct: (action: {op: string; ref?: string; value?: string; instanceName?: string; label?: string}) => Promise<unknown>;
     pageAssist: (action: {op: string; instanceName?: string; label?: string; tabName?: string}) => Promise<unknown>;
     pageRecord: (action: {op: string; id?: string}) => Promise<unknown>;
+    pageReplay: (body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number}>; variables?: Record<string, string>}) => Promise<unknown>;
+    pageObserve: (body: {instruction: string; endpoint: string; token: string}) => Promise<unknown>;
+    pageCaptureSteps: (body: {durationMs?: number; slot?: string}) => Promise<unknown>;
 } = {
 
     // Initialization
@@ -167,6 +173,9 @@ const desktopAPI: DesktopAPI & {
     pageAct: (action) => ipcRenderer.invoke(PAGE_ACT, action),
     pageAssist: (action) => ipcRenderer.invoke(PAGE_ASSIST, action),
     pageRecord: (action) => ipcRenderer.invoke(PAGE_RECORD, action),
+    pageReplay: (body) => ipcRenderer.invoke(PAGE_REPLAY, body),
+    pageObserve: (body) => ipcRenderer.invoke(PAGE_OBSERVE, body),
+    pageCaptureSteps: (body) => ipcRenderer.invoke(PAGE_CAPTURE_STEPS, body),
 };
 contextBridge.exposeInMainWorld('desktopAPI', desktopAPI);
 

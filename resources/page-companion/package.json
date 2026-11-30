@@ -3,6 +3,7 @@
   "private": true,
   "description": "Playwright MCP bundled with MyAppx Desktop. It attaches to the desktop over CDP and does not download a browser.",
   "dependencies": {
+    "@browserbasehq/stagehand": "3.7.4",
     "@playwright/mcp": "0.0.83"
   }
 }

@@ -6,10 +6,10 @@ import os from 'os';
 import path from 'path';
 
 import {applyCdpPort, chooseCdpPort} from 'app/pageCompanion/cdpPort';
-import {companionRoots, mcpLaunch, resolveMcpCli, resolveNodeHost} from 'app/pageCompanion/mcpLaunch';
+import {companionRoots, mcpLaunch, resolveMcpCli, resolveNodeHost, resolveStagehandHost, stagehandLaunch} from 'app/pageCompanion/mcpLaunch';
 import {extractWindowHint, focusDocumentText} from 'app/pageCompanion/snapshotFocus';
 import {pickTabIndex, tabIsCurrent} from 'app/pageCompanion/tabPick';
-import {columnOf, zkInvoke} from 'app/pageCompanion/zkFields';
+import {columnOf, matchesControlLabel, zkInvoke} from 'app/pageCompanion/zkFields';
 import {ipcValidate, pageActSchema, pageAssistSchema} from 'common/Validator';
 
 describe('page companion', () => {
@@ -67,12 +67,25 @@ describe('page companion', () => {
         const nodeHost = resolveNodeHost([root]);
         expect(cli).toBe(path.join(pkgDir, 'cli.js'));
         expect(nodeHost).toBe(path.join(root, 'host', hostName));
-        const launch = mcpLaunch(cli, '9333', nodeHost, {PATH: 'kept', ELECTRON_RUN_AS_NODE: '1'});
+        const launch = mcpLaunch(cli, '9333', nodeHost, {
+            PATH: 'kept',
+            ELECTRON_RUN_AS_NODE: '1',
+            MYAPPX_STAGEHAND_API_KEY: 'sk-test-key-value',
+        });
         expect(launch.command).toBe(nodeHost);
         expect(launch.args).toEqual([cli, '--cdp-endpoint', 'http://127.0.0.1:9333']);
         expect(launch.cwd).toBe(root);
         expect(launch.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+        expect(launch.env.MYAPPX_STAGEHAND_API_KEY).toBeUndefined();
         expect(launch.env.PATH).toBe('kept');
+        fs.writeFileSync(path.join(root, 'stagehand-host.mjs'), '');
+        const script = resolveStagehandHost([root]);
+        const stagehand = stagehandLaunch(script, nodeHost, {MYAPPX_STAGEHAND_API_KEY: 'sk-test-key-value'});
+        expect(script).toBe(path.join(root, 'stagehand-host.mjs'));
+
+        // The capture inference runs on the server, so no child needs the key.
+        expect(stagehand.env.MYAPPX_STAGEHAND_API_KEY).toBeUndefined();
+        expect(stagehand.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
         fs.rmSync(root, {recursive: true, force: true});
     });
 
@@ -111,6 +124,14 @@ describe('page companion', () => {
         expect(pageAssistSchema.validate({op: 'show_tab'}).error).toBeDefined();
         expect(pageAssistSchema.validate({op: 'fill_form', ref: 'e1', value: 'x'}).error).toBeDefined();
         expect(pageAssistSchema.validate({op: 'highlight', label: 'Description', ref: 'e12'}).error).toBeDefined();
+    });
+
+    it('matches an icon button by tooltip or button name', () => {
+        expect(matchesControlLabel('Refresh', {title: '刷新'})).toBe(false);
+        expect(matchesControlLabel('刷新', {title: '刷新', className: 'z-button btn-refresh'})).toBe(true);
+        expect(matchesControlLabel('Refresh', {name: 'btnRefresh', className: 'btn-refresh'})).toBe(true);
+        expect(matchesControlLabel('Refresh', {text: ''})).toBe(false);
+        expect(matchesControlLabel('Search', {text: 'Search'})).toBe(true);
     });
 
     it('reads the column after the table marker in instanceName', () => {

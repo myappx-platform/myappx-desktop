@@ -463,6 +463,38 @@ const pageSetTextSchema = Joi.object({
 
 export const pageActSchema = Joi.alternatives().try(pageSetTextSchema, pageLabelActSchema, pageRefActSchema);
 
+const frozenActionSchema = Joi.object({
+    description: Joi.string().allow('').max(500).required(),
+    method: Joi.string().valid(
+        'click', 'fill', 'type', 'select', 'selectOptionFromDropdown', 'hover', 'doubleClick', 'scrollTo',
+    ).required(),
+    selector: Joi.string().min(1).max(2000).required(),
+    arguments: Joi.array().items(Joi.string().max(4000)).max(8).required(),
+    seq: Joi.number().integer().min(1).max(10000),
+});
+
+export const pageReplaySchema = Joi.object({
+    actions: Joi.array().items(frozenActionSchema).min(1).max(20).required(),
+    variables: Joi.object().pattern(/^[A-Za-z][A-Za-z0-9_]{0,40}$/, Joi.string().max(4000)).default({}),
+});
+
+export const pageObserveSchema = Joi.object({
+    instruction: Joi.string().trim().min(1).max(500).required(),
+    // Absolute URL of the plugin endpoint that runs the one capture inference.
+    endpoint: Joi.string().uri({scheme: ['http', 'https']}).required(),
+    // Short-lived session token; the server resolves the model credential from it.
+    token: Joi.string().min(16).max(4096).required(),
+});
+
+/**
+ * A step recording. {@code slot} is optional: without it a text change is not recorded at all,
+ * because a fill with no placeholder would replay whatever the user happened to type.
+ */
+export const pageCaptureStepsSchema = Joi.object({
+    durationMs: Joi.number().integer().min(1000).max(600000).optional(),
+    slot: Joi.string().pattern(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).optional().allow(''),
+});
+
 export const pageRecordSchema = Joi.alternatives().try(
     Joi.object({
         op: Joi.string().valid('start', 'stop', 'status', 'clear').required(),
