@@ -7,10 +7,15 @@ const {
     controlSelector,
     missingSlots,
     observeStop,
+    pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
     recordedMethod,
+    scopeSelector,
     scrub,
+    stableSelector,
+    stopRequestFresh,
+    STOP_REQUEST_WINDOW_MS,
     xpathLiteral,
 } = require('../../../resources/page-companion/stagehandRules.js');
 
@@ -45,6 +50,38 @@ describe('stagehand host rules', () => {
         expect(receiptSelector('myappx-window-2')).toBe('[data-myappx-active="myappx-window-2"]');
         expect(receiptSelector('')).toBe('');
         expect(receiptSelector('myappx-window-1')).not.toBe(receiptSelector('myappx-window-2'));
+    });
+
+    it('narrows a feature selector to the window this round marked', () => {
+        // The same field exists once per open tab; only the prefixed form names the visible one.
+        expect(scopeSelector("xpath=//*[@instanceName='Name']", 'myappx-window-7')).
+            toBe("xpath=//*[@data-myappx-active='myappx-window-7']//*[@instanceName='Name']");
+        expect(scopeSelector("//*[@id='abc']", 'myappx-window-7')).
+            toBe("xpath=//*[@data-myappx-active='myappx-window-7']//*[@id='abc']");
+    });
+
+    it('refuses to narrow a page position', () => {
+        // `/html[1]/...` already names one node by position; a prefix would change its meaning, and
+        // running it as-is is what wrote into a hidden tab.
+        expect(scopeSelector('xpath=/html[1]/body[1]/div[1]/input[1]', 'myappx-window-7')).toBeNull();
+        expect(scopeSelector('', 'myappx-window-7')).toBeNull();
+        expect(scopeSelector("xpath=//*[@id='a']", '')).toBeNull();
+        expect(scopeSelector('div.z-window input', 'myappx-window-7')).toBeNull();
+    });
+
+    it('picks the window with fields over a dialog, then the higher one', () => {
+        const dialog = {caption: '选择', fields: 0, zIndex: 10, area: 900};
+        const form = {fields: 12, zIndex: 0, area: 500};
+        expect(pickTargetWindow([dialog, form])).toBe(1);
+        expect(pickTargetWindow([dialog])).toBe(0);
+
+        // Two forms: the one on top wins, not the one with more fields.
+        expect(pickTargetWindow([form, {fields: 3, zIndex: 5, area: 400}])).toBe(1);
+        expect(pickTargetWindow([{fields: 3, zIndex: 5, area: 400}, form])).toBe(0);
+
+        // Nothing with an area is visible.
+        expect(pickTargetWindow([{fields: 1, area: 0}])).toBe(-1);
+        expect(pickTargetWindow([])).toBe(-1);
     });
 
     it('classifies observe failures without keeping a key', () => {
@@ -99,11 +136,35 @@ describe('stagehand host rules', () => {
 
         // A path is never produced: that is what broke the published template.
         expect(controlSelector({instanceName: 'M_Product0Name'})).not.toContain('/html');
+        expect(stableSelector({instanceName: 'Name'})).toBe("xpath=//*[@instanceName='Name']");
+        expect(stableSelector({label: 'Search'})).toBe("xpath=//*[normalize-space(.)='Search']");
+        expect(stableSelector({})).toBe('');
     });
 
     it('quotes a value that contains a quote', () => {
         expect(xpathLiteral('plain')).toBe("'plain'");
         expect(xpathLiteral("it's")).toBe('"it\'s"');
         expect(xpathLiteral('a\'b"c')).toContain('concat(');
+    });
+
+    it('honours a stop only while it still belongs to the recording that is starting', () => {
+        const now = 1_000_000;
+        // A stop pressed during attach is the case this exists for: the panel could not reach the
+        // hook yet, so the flag is the only record of it.
+        expect(stopRequestFresh(now - 1000, now)).toBe(true);
+        expect(stopRequestFresh(now, now)).toBe(true);
+
+        // Older than the window: it belongs to a recording that already ended. Replaying it would
+        // end the next recording before the user did anything.
+        expect(stopRequestFresh(now - STOP_REQUEST_WINDOW_MS, now)).toBe(false);
+        expect(stopRequestFresh(now - STOP_REQUEST_WINDOW_MS - 1, now)).toBe(false);
+
+        // Nothing was ever written.
+        expect(stopRequestFresh(0, now)).toBe(false);
+        expect(stopRequestFresh(undefined, now)).toBe(false);
+        expect(stopRequestFresh(null, now)).toBe(false);
+
+        // A clock that moved backwards must not resurrect an old stop.
+        expect(stopRequestFresh(now + 5000, now)).toBe(false);
     });
 });

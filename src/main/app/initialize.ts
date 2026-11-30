@@ -16,7 +16,7 @@ import NavigationManager from 'app/navigationManager';
 import {applyCdpPort, chooseCdpPort} from 'app/pageCompanion/cdpPort';
 import pageCompanion, {bindCurrentTab} from 'app/pageCompanion/pageCompanion';
 import stagehandHost from 'app/pageCompanion/stagehandHost';
-import {observeSurface, recordSteps, replayFrozen} from 'app/pageCompanion/stagehandReplay';
+import {observeSurface, recordSteps, replayFrozen, stopRecordSteps} from 'app/pageCompanion/stagehandReplay';
 import pageRecorder, {shutdownPageRecorder} from 'app/pageCompanion/pageRecorderHost';
 import {setupBadge} from 'app/system/badge';
 import Tray from 'app/system/tray/tray';
@@ -42,6 +42,7 @@ import {
     PAGE_ACT,
     PAGE_ASSIST,
     PAGE_CAPTURE_STEPS,
+    PAGE_CAPTURE_STOP,
     PAGE_OBSERVE,
     PAGE_RECORD,
     PAGE_REPLAY,
@@ -345,6 +346,10 @@ function initializeInterCommunicationEventListeners() {
     ipcMain.handle(PAGE_CAPTURE_STEPS, ipcValidate(
         (_event: IpcMainInvokeEvent, body: {durationMs?: number; slot?: string}) => recordSteps(body || {}),
         [pageCaptureStepsSchema],
+    ));
+    ipcMain.handle(PAGE_CAPTURE_STOP, ipcValidate(
+        () => stopRecordSteps(),
+        [],
     ));
 
     if (process.platform !== 'darwin') {

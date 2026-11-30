@@ -260,6 +260,7 @@ export const PAGE_RECORD = 'page-record';
 export const PAGE_REPLAY = 'page-replay';
 export const PAGE_OBSERVE = 'page-observe';
 export const PAGE_CAPTURE_STEPS = 'page-capture-steps';
+export const PAGE_CAPTURE_STOP = 'page-capture-stop';
 
 // View limit events
 export const VIEW_LIMIT_UPDATED = 'view-limit-updated';

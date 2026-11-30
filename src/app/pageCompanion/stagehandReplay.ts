@@ -84,10 +84,32 @@ export async function recordSteps(body: {durationMs?: number; slot?: string}): P
     return asReport(result);
 }
 
+/**
+ * End a recording that is already running.
+ * <p>
+ * Without this the only way out was the page's own banner or the recording deadline, so a user who
+ * finished the steps had nothing to press and the panel kept saying "recording" until the deadline.
+ * A page with no recording is not an error: it usually means the recording ended on its own a
+ * moment earlier.
+ */
+export async function stopRecordSteps(): Promise<PageReport> {
+    const port = readCdpPort();
+    if (!port) {
+        return {ok: false, error: 'cdp is not open'};
+    }
+    const result = await stagehandHost.call('stagehand.record.stop', {
+        port,
+        preferredUrl: preferredUrl(),
+    });
+    return asReport(result);
+}
+
 export type ObserveBody = {
     instruction: string;
+
     /** Absolute URL of the plugin endpoint that runs the one capture inference. */
     endpoint: string;
+
     /** Short-lived session token for this capture. Never logged. */
     token: string;
 };

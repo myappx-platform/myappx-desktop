@@ -104,4 +104,28 @@ whenRunnable('page companion host script', () => {
         });
         expect(reply.result).toEqual({ok: false, error: 'cdp is not open'});
     });
+
+    it('rejects a step pinned to a page position before touching the page', async () => {
+        // The old template's `/html[1]/...` path resolved to a hidden tab and reported success for
+        // a fill. The guard runs before Stagehand is even attached, so a refusal does not need a
+        // browser: this asserts the sentence the plugin now carries to the receipt.
+        const reply = await ask({
+            method: 'stagehand.run',
+            params: {
+                actions: [{description: 'name', method: 'fill', selector: 'xpath=/html[1]/body[1]/input[1]', arguments: ['%name%']}],
+                variables: {name: 'Patio'},
+            },
+        });
+        expect(reply.result.error).toMatch(/pinned to a page position/);
+        expect(reply.result.steps).toEqual([]);
+    });
+
+    it('answers a stop with no recording in flight without touching the browser', async () => {
+        // The panel may be cancelling a recording that already ended. That is not an error, and it
+        // must not reach the page: a stop written after the reply was posted would end the next
+        // recording before the user did anything. `port` is the key the host reads; `cdpPort` used
+        // to sit here, so this case silently tested the "no port" branch instead.
+        const reply = await ask({method: 'stagehand.record.stop', params: {port: '1'}});
+        expect(reply.result).toEqual({ok: true, stopped: false});
+    });
 });

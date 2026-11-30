@@ -7,21 +7,36 @@ import {
     actionProblem,
     classifyObserveError,
     controlSelector,
+    isPositionSelector,
+    isShell,
     missingSlots,
     observeStop,
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
+    pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
     recordedMethod,
+    scopeSelector,
     scrub,
+    stableSelector,
     stagehandMethod,
+    stopRequestFresh,
 } from './stagehandRules.js';
 import {inferenceOptions, ServerLlmClient} from './serverLlmClient.js';
 
 /** The label Stagehand records in metrics and caches. The client itself answers every call. */
 const MODEL_NAME = 'openai/deepseek-flash';
+
+/**
+ * Whether a recording call is running right now.
+ * <p>
+ * A stop is only meaningful for a recording that has not answered yet. Without this a press that
+ * arrives just after the reply is posted would still reach the page and leave a stop behind for
+ * the next recording.
+ */
+let recordingInFlight = false;
 
 /**
  * The server gives up on the model call after 120s. The client must not abort first, or every
@@ -128,25 +143,52 @@ function choosePage(stagehand, preferredUrl) {
     return picked ? picked.page : null;
 }
 
+/**
+ * Mark the window the user is working in and answer its caption plus a token.
+ * <p>
+ * The marker is what scopes replay and recording. Choosing by document order made a lookup dialog
+ * the active window whenever one was open, so the marker landed on the dialog and every click on
+ * the form fell outside it. {@link pickTargetWindow} prefers a window that has editable fields.
+ */
 async function activeWindow(page) {
-    return page.evaluate(() => {
-        const windows = Array.from(document.querySelectorAll('.z-window')).filter((el) => {
+    const candidates = await page.evaluate(() => {
+        return Array.from(document.querySelectorAll('.z-window')).map((el, index) => {
             const style = window.getComputedStyle(el);
-            return style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
+            const rect = el.getBoundingClientRect();
+            if (style.display === 'none' || style.visibility === 'hidden' || !el.getClientRects().length) {
+                return {index, visible: false};
+            }
+            const captionEl = el.querySelector('.z-caption-content, .z-window-header');
+            return {
+                index,
+                visible: true,
+                caption: captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '',
+                fields: el.querySelectorAll('input[instanceName], textarea[instanceName]').length,
+                zIndex: Number(style.zIndex) || 0,
+                area: Math.round(rect.width) * Math.round(rect.height),
+            };
         });
-        const active = windows.length ? windows[windows.length - 1] : null;
-        if (!active) {
-            return {caption: '', token: ''};
-        }
-        const captionEl = active.querySelector('.z-caption-content, .z-window-header');
-        const caption = captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-        const token = `myappx-window-${Date.now()}`;
+    });
+    const visible = (candidates || []).filter((entry) => entry && entry.visible);
+    const chosen = pickTargetWindow(visible);
+    if (chosen < 0) {
+        return {caption: '', token: '', fields: 0};
+    }
+    const index = visible[chosen].index;
+    const token = `myappx-window-${Date.now()}`;
+    const marked = await page.evaluate((payload) => {
         document.querySelectorAll('[data-myappx-active]').forEach((el) => {
             el.removeAttribute('data-myappx-active');
         });
-        active.setAttribute('data-myappx-active', token);
-        return {caption, token};
-    });
+        const target = Array.from(document.querySelectorAll('.z-window'))[payload.index];
+        if (!target) {
+            return '';
+        }
+        target.setAttribute('data-myappx-active', payload.token);
+        const captionEl = target.querySelector('.z-caption-content, .z-window-header');
+        return captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    }, {index, token});
+    return {caption: marked || '', token, fields: visible[chosen].fields || 0};
 }
 
 async function waitForWindow(page) {
@@ -164,34 +206,99 @@ async function waitForWindow(page) {
     return last;
 }
 
-async function insideWindow(page, actions, token) {
-    if (!token) {
-        return [];
-    }
+/**
+ * Rewrite each observed action to a selector taken from the control it actually hit.
+ * <p>
+ * The model often answers with `/html[1]/…`. That path is refused on replay, so keeping it would
+ * approve a template that cannot run. The node inside this round's window is read for its own
+ * marks, and a step with none is dropped. `outside` counts actions that never touched the window,
+ * so the caller can still say "no control in the open window" when that is the whole result.
+ */
+async function stableObserved(page, actions, token) {
     const selectors = actions.map((action) => action.selector || '');
-    const flags = await page.evaluate((payload) => {
-        function node(selector) {
+    const facts = await page.evaluate((payload) => {
+        function nodes(selector) {
             if (!selector) {
-                return null;
+                return [];
             }
-            const expr = selector.startsWith('xpath=') ? selector.slice(6) : selector;
+            const expr = selector.startsWith('xpath=') ? selector.slice('xpath='.length) : selector;
             if (selector.startsWith('xpath=') || expr.startsWith('/')) {
-                const found = document.evaluate(expr, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
-                return found.singleNodeValue;
+                try {
+                    const snapshot = document.evaluate(
+                        expr, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                    const found = [];
+                    for (let i = 0; i < snapshot.snapshotLength; i += 1) {
+                        found.push(snapshot.snapshotItem(i));
+                    }
+                    return found;
+                } catch {
+                    return [];
+                }
             }
             try {
-                return document.querySelector(expr);
+                return Array.from(document.querySelectorAll(expr));
             } catch {
-                return null;
+                return [];
             }
         }
+        function carrier(el) {
+            if (!el || !el.closest) {
+                return el;
+            }
+            return el.closest('[instanceName],button,.z-button,.z-toolbarbutton') || el;
+        }
+        function labelOf(el) {
+            const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (text) {
+                return text.slice(0, 80);
+            }
+            const title = (el.getAttribute('title') || '').trim();
+            if (title) {
+                return title.slice(0, 80);
+            }
+            const aria = (el.getAttribute('aria-label') || '').trim();
+            return aria ? aria.slice(0, 80) : '';
+        }
         const active = document.querySelector(`[data-myappx-active="${payload.token}"]`);
+        if (!active) {
+            return payload.selectors.map(() => null);
+        }
         return payload.selectors.map((selector) => {
-            const el = node(selector);
-            return !!(el && active && active.contains(el));
+            const matches = nodes(selector).filter((el) => el && active.contains(el));
+            if (matches.length === 0) {
+                return null;
+            }
+            const visible = matches.find((el) => el.getClientRects && el.getClientRects().length > 0);
+            const node = carrier(visible || matches[0]);
+            if (!node || node.nodeType !== 1) {
+                return null;
+            }
+            return {
+                instanceName: (node.getAttribute('instanceName') || '').trim(),
+                id: (node.id || '').trim(),
+                uuid: (node.getAttribute('uuid') || '').trim(),
+                buttonName: (node.getAttribute('name') || '').trim(),
+                label: labelOf(node),
+            };
         });
     }, {selectors, token});
-    return actions.filter((_action, index) => flags[index]);
+    if (!Array.isArray(facts)) {
+        return {actions: [], outside: actions.length};
+    }
+    const rewritten = [];
+    let outside = 0;
+    facts.forEach((row, index) => {
+        if (!row) {
+            outside += 1;
+            return;
+        }
+        const selector = stableSelector(row);
+        if (!selector) {
+            return;
+        }
+        rewritten.push({...frozenOf(actions[index]), selector});
+    });
+    return {actions: rewritten, outside};
 }
 
 async function readReceipt(page, token) {
@@ -247,9 +354,14 @@ async function record(params) {
     const durationMs = Number(params.durationMs) > 0 ? Number(params.durationMs) : 120000;
     const slot = String(params.slot || '').trim();
     let stagehand;
+    let page;
+    // A stop pressed while this call was still attaching is honoured once, by the recording that
+    // is starting now. The page keeps only a timestamp; the age is judged here so a stale flag
+    // cannot end a later recording before the user has done anything.
+    recordingInFlight = true;
     try {
         stagehand = await openSession(port, false);
-        const page = choosePage(stagehand, params.preferredUrl);
+        page = choosePage(stagehand, params.preferredUrl);
         if (!page) {
             return {ok: false, error: 'the webui page was not found', actions: []};
         }
@@ -257,19 +369,54 @@ async function record(params) {
         if (!windowInfo.token) {
             return {ok: false, error: 'the window did not appear', actions: []};
         }
+        // Read and clear in one evaluate. Splitting them would lose a stop that landed between the
+        // two calls, and leaving the flag behind would let an old one end this recording.
+        const requestedAt = await page.evaluate(() => {
+            const value = window.__myappxRecordStopRequested;
+            try {
+                delete window.__myappxRecordStopRequested;
+            } catch {
+                window.__myappxRecordStopRequested = 0;
+            }
+            return typeof value === 'number' ? value : 0;
+        });
         const raw = await page.evaluate(recordInWindow, {
             token: windowInfo.token,
             durationMs,
             maxActions: PAGE_MAX_ACTIONS,
+            stopRequested: stopRequestFresh(requestedAt),
         });
         const actions = keepRecorded(raw && raw.events, slot);
         if (actions.length === 0) {
-            return {ok: false, error: 'nothing was recorded', actions: []};
+            // A person ended it before touching anything. Saying "nothing was recorded" blames the
+            // page for a stop that arrived first; events that were dropped for having no slot are
+            // a different case and keep the original sentence.
+            const empty = !raw || !Array.isArray(raw.events) || raw.events.length === 0;
+            const message = empty && raw && raw.stopped
+                ? 'the recording was stopped before anything was captured'
+                : 'nothing was recorded';
+            return {ok: false, error: message, actions: []};
         }
         return {ok: true, actions, caption: (raw && raw.caption) || ''};
     } catch (error) {
         return {ok: false, error: scrub(error && error.message ? error.message : error), actions: []};
     } finally {
+        recordingInFlight = false;
+        // The page function clears the flag when it runs. A session that never reached it must not
+        // leave the flag up either, or the next recording would end the moment it started.
+        if (page) {
+            try {
+                await page.evaluate(() => {
+                    try {
+                        delete window.__myappxRecordStopRequested;
+                    } catch (ignored) {
+                        window.__myappxRecordStopRequested = 0;
+                    }
+                });
+            } catch {
+                // The page may already be gone with the session.
+            }
+        }
         if (stagehand) {
             try {
                 await stagehand.close();
@@ -282,12 +429,26 @@ async function record(params) {
 
 /**
  * Runs inside the page. Collects raw control facts for each click and committed text change,
- * then stops at the deadline or when the action cap is reached.
+ * then stops at the deadline, at the action cap, or when something outside calls the stop hook.
+ * <p>
+ * The hook is installed on `window` because the host's second `evaluate` cannot reach this
+ * closure. A stop that arrives before the hook exists is judged by the host from the timestamp in
+ * `__myappxRecordStopRequested`, and arrives here as {@code stopRequested}; that is why the flag is
+ * not read inside this function.
+ * <p>
+ * The result says whether the recording was ended by a person rather than by the deadline. Without
+ * it a stop pressed before the first click came back as "nothing was recorded", which reads as a
+ * failure of the page rather than of the timing.
+ * <p>
+ * The facts are read from the control that owns the click, not from the inner span the pointer
+ * happened to land on: a ZK button's instance name sits on the button, and the span's id changes
+ * the next time the page opens.
  */
 async function recordInWindow(spec) {
-    const {token, durationMs, maxActions} = spec;
+    const {token, durationMs, maxActions, stopRequested} = spec;
     const events = [];
-    const labelOf = (el) => {        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const labelOf = (el) => {
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (text) {
             return text.slice(0, 80);
         }
@@ -298,14 +459,26 @@ async function recordInWindow(spec) {
         const aria = (el.getAttribute('aria-label') || '').trim();
         return aria ? aria.slice(0, 80) : '';
     };
-    const factsOf = (el) => ({
-        instanceName: (el.getAttribute('instanceName') || '').trim(),
-        id: (el.id || '').trim(),
-        uuid: (el.getAttribute('uuid') || '').trim(),
-        buttonName: (el.getAttribute('name') || '').trim(),
-        label: labelOf(el),
-        tag: (el.tagName || '').toLowerCase(),
-    });
+    const carrierOf = (el) => {
+        if (!el || !el.closest) {
+            return el;
+        }
+        return el.closest('[instanceName],button,.z-button,.z-toolbarbutton') || el;
+    };
+    const factsOf = (el) => {
+        const node = carrierOf(el);
+        if (!node || node.nodeType !== 1) {
+            return {instanceName: '', id: '', uuid: '', buttonName: '', label: '', tag: ''};
+        }
+        return {
+            instanceName: (node.getAttribute('instanceName') || '').trim(),
+            id: (node.id || '').trim(),
+            uuid: (node.getAttribute('uuid') || '').trim(),
+            buttonName: (node.getAttribute('name') || '').trim(),
+            label: labelOf(node),
+            tag: (node.tagName || '').toLowerCase(),
+        };
+    };
     const root = () => document.querySelector(`[data-myappx-active="${token}"]`);
     const inside = (el) => {
         const active = root();
@@ -313,6 +486,7 @@ async function recordInWindow(spec) {
     };
     return new Promise((resolve) => {
         let finished = false;
+        let timer;
 
         // A banner the user can press to end the recording. Without it the only ways out were the
         // deadline or the action cap, and the user has no idea either exists.
@@ -322,23 +496,6 @@ async function recordInWindow(spec) {
         banner.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;' +
             'padding:8px 14px;border-radius:999px;background:#dc2626;color:#fff;' +
             'font:600 13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.25);';
-        const finish = () => {
-            if (finished) {
-                return;
-            }
-            finished = true;
-            const active = root();
-            const captionEl = active ? active.querySelector('.z-caption-content, .z-window-header') : null;
-            const caption = captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-            document.removeEventListener('click', onClick, true);
-            document.removeEventListener('dblclick', onDouble, true);
-            document.removeEventListener('change', onChange, true);
-            clearTimeout(timer);
-            if (banner.parentNode) {
-                banner.parentNode.removeChild(banner);
-            }
-            resolve({events, caption});
-        };
         const push = (event, el, extra) => {
             if (finished || events.length >= maxActions) {
                 finish();
@@ -356,7 +513,7 @@ async function recordInWindow(spec) {
         };
         const onClick = (event) => {
             if (event.target && event.target.closest && event.target.closest('[data-myappx-record-stop]')) {
-                finish();
+                finish(true);
                 return;
             }
             push('click', event.target);
@@ -368,12 +525,152 @@ async function recordInWindow(spec) {
             const el = event.target;
             push('change', el, {value: el && el.value != null ? String(el.value) : ''});
         };
+        // `stopped` is true only when a person ended the recording: the banner, the hook, or a stop
+        // that arrived during attach. The deadline and the action cap are not a person's choice.
+        const finish = (stopped) => {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            const active = root();
+            const captionEl = active ? active.querySelector('.z-caption-content, .z-window-header') : null;
+            const caption = captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            document.removeEventListener('click', onClick, true);
+            document.removeEventListener('dblclick', onDouble, true);
+            document.removeEventListener('change', onChange, true);
+            clearTimeout(timer);
+            if (banner.parentNode) {
+                banner.parentNode.removeChild(banner);
+            }
+            // The panel's stop request and this page must not leave a hook or a flag behind.
+            try {
+                delete window.__myappxRecordStop;
+            } catch {
+                window.__myappxRecordStop = null;
+            }
+            try {
+                delete window.__myappxRecordStopRequested;
+            } catch {
+                window.__myappxRecordStopRequested = 0;
+            }
+            resolve({events, caption, stopped: stopped === true});
+        };
+        // The hook is what the panel presses, so it always counts as a person's stop. A stop that
+        // landed before this function ran was read and cleared by the host, and arrives as a
+        // boolean. A stop landing after that clear leaves a fresh timestamp here, which is this
+        // recording's stop because the host cleared everything older.
+        window.__myappxRecordStop = () => finish(true);
+        const liveStop = Number(window.__myappxRecordStopRequested) || 0;
+        if (stopRequested || liveStop > 0) {
+            finish(true);
+            return;
+        }
         document.addEventListener('click', onClick, true);
         document.addEventListener('dblclick', onDouble, true);
         document.addEventListener('change', onChange, true);
         document.body.appendChild(banner);
-        const timer = setTimeout(finish, durationMs);
+        timer = setTimeout(finish, durationMs);
     });
+}
+
+/**
+ * End the recording that is running on the page, without waiting for its deadline.
+ * <p>
+ * This talks to the page over a raw CDP connection instead of opening a second Stagehand session:
+ * the recording session is parked inside one `evaluate`, and starting another full session beside
+ * it costs a browser attach and a teardown for a single function call. The page carries an end
+ * hook on `window`; this presses it, and stamps a timestamp for the case where the hook is not up
+ * yet because the recording call is still attaching.
+ * <p>
+ * A stop is only sent while a recording call is in flight. Without that check a press arriving just
+ * after the reply was posted would still reach the page and leave a stop behind, and the next
+ * recording would end before the user did anything. Nothing in flight is not an error: the panel
+ * may be stopping a recording that ended a moment earlier, so this answers `stopped: false`.
+ */
+async function recordStop(params) {
+    const port = String((params && params.port) || '');
+    if (!port) {
+        return {ok: false, stopped: false, error: 'cdp is not open'};
+    }
+    if (!recordingInFlight) {
+        return {ok: true, stopped: false};
+    }
+    let socket;
+    let timer;
+    try {
+        const list = await fetch(`http://127.0.0.1:${port}/json/list`);
+        if (!list.ok) {
+            return {ok: false, stopped: false, error: 'the browser is not reachable'};
+        }
+        const targets = await list.json();
+        const wanted = String((params && params.preferredUrl) || '').trim();
+        const pages = (targets || []).filter((target) => target && target.type === 'page'
+            && String(target.url || '').includes('/webui') && !isShell(target.url));
+        const picked = (wanted && pages.find((target) => target.url === wanted)) || pages[0];
+        if (!picked || !picked.webSocketDebuggerUrl) {
+            return {ok: false, stopped: false, error: 'the webui page was not found'};
+        }
+        const imported = await import('ws');
+        const WebSocketClient = imported.WebSocket || imported.default;
+        const stopped = await new Promise((resolve) => {
+            let settled = false;
+            const done = (value) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                resolve(value);
+            };
+            try {
+                socket = new WebSocketClient(picked.webSocketDebuggerUrl, {perMessageDeflate: false});
+            } catch {
+                done(false);
+                return;
+            }
+            timer = setTimeout(() => done(false), 5000);
+            socket.on('open', () => {
+                socket.send(JSON.stringify({
+                    id: 1,
+                    method: 'Runtime.evaluate',
+                    params: {
+                        // The timestamp is what the next recording judges for freshness. Writing a
+                        // plain `true` left no way to tell a stop meant for the recording that is
+                        // attaching from one left over by the previous recording.
+                        expression: '(window.__myappxRecordStopRequested=Date.now(),'
+                            + '(typeof window.__myappxRecordStop==="function"'
+                            + '?(window.__myappxRecordStop(),true):false))',
+                        returnByValue: true,
+                    },
+                }));
+            });
+            socket.on('message', (raw) => {
+                let reply;
+                try {
+                    reply = JSON.parse(String(raw));
+                } catch {
+                    return;
+                }
+                if (reply.id !== 1) {
+                    return;
+                }
+                const value = reply.result && reply.result.result ? reply.result.result.value : false;
+                done(value === true);
+            });
+            socket.on('error', () => done(false));
+        });
+        return {ok: true, stopped};
+    } catch (error) {
+        return {ok: false, stopped: false, error: scrub(error && error.message ? error.message : error)};
+    } finally {
+        clearTimeout(timer);
+        try {
+            if (socket) {
+                socket.close();
+            }
+        } catch {
+            // The socket may already be gone; nothing to do.
+        }
+    }
 }
 
 /** Turn the raw page facts into frozen actions, dropping what a replay must not carry. */
@@ -441,14 +738,17 @@ async function observe(params) {
             serverCache: false,
         });
         const withSelector = (observed || []).filter((action) => action && action.selector).map(frozenOf);
-        const kept = await insideWindow(page, withSelector, windowInfo.token);
-        if (withSelector.length > 0 && kept.length === 0) {
-            return {ok: false, error: 'no control in the open window'};
-        }
-        if (kept.length === 0) {
+        if (withSelector.length === 0) {
             return {ok: false, error: 'observe returned no selector'};
         }
-        return {ok: true, actions: kept};
+        const stable = await stableObserved(page, withSelector, windowInfo.token);
+        if (stable.actions.length === 0) {
+            const error = stable.outside === withSelector.length
+                ? 'no control in the open window'
+                : 'the capture did not name a stable control; record this template again';
+            return {ok: false, error};
+        }
+        return {ok: true, actions: stable.actions};
     } catch (error) {
         // The client was built above, so a missing configuration is not the failure here.
         return {ok: false, error: classifyObserveError(error, true)};
@@ -461,6 +761,42 @@ async function observe(params) {
             }
         }
     }
+}
+
+/**
+ * Mark the first laid-out match and report whether one exists.
+ * <p>
+ * A `fill` does not check visibility: it sets the value through CDP and reports success even on a
+ * node inside a `display:none` tab. Scoping to the active window still leaves one copy per tab
+ * inside that window, and the first in document order is often the hidden one. The mark is what
+ * the step then acts on, so the visible copy is the one that receives the click or the value.
+ *
+ * @returns {Promise<'ok'|'hidden'|'missing'>}
+ */
+async function pinVisibleTarget(page, selector) {
+    return page.evaluate((raw) => {
+        document.querySelectorAll('[data-myappx-target]').forEach((el) => {
+            el.removeAttribute('data-myappx-target');
+        });
+        const expr = raw.startsWith('xpath=') ? raw.slice('xpath='.length) : raw;
+        let snapshot;
+        try {
+            snapshot = document.evaluate(expr, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+        } catch {
+            return 'missing';
+        }
+        if (snapshot.snapshotLength === 0) {
+            return 'missing';
+        }
+        for (let i = 0; i < snapshot.snapshotLength; i += 1) {
+            const el = snapshot.snapshotItem(i);
+            if (el && el.nodeType === 1 && el.getClientRects && el.getClientRects().length > 0) {
+                el.setAttribute('data-myappx-target', '1');
+                return 'ok';
+            }
+        }
+        return 'hidden';
+    }, selector);
 }
 
 async function run(params) {
@@ -477,6 +813,14 @@ async function run(params) {
             return {ok: false, error: problem, steps: []};
         }
     }
+    // A page position cannot be narrowed, and running one is what wrote into a hidden tab. The
+    // check runs before the browser is attached, so the refusal costs nothing.
+    for (const action of actions) {
+        if (isPositionSelector(action.selector)) {
+            const message = 'the step is pinned to a page position; record this template again';
+            return {ok: false, error: message, message, steps: []};
+        }
+    }
     const variables = params.variables || {};
     const missing = missingSlots(actions, variables);
     if (missing.length > 0) {
@@ -487,10 +831,11 @@ async function run(params) {
         return {ok: false, error: 'cdp is not open', steps: []};
     }
     let stagehand;
+    let page;
     const steps = [];
     try {
         stagehand = await openSession(port, false);
-        const page = choosePage(stagehand, params.preferredUrl);
+        page = choosePage(stagehand, params.preferredUrl);
         if (!page) {
             return {ok: false, error: 'the webui page was not found', steps};
         }
@@ -500,12 +845,29 @@ async function run(params) {
         }
         for (const action of actions) {
             const seq = action.seq != null ? action.seq : steps.length + 1;
+            // A frozen step written before this rule names a page position. It cannot be narrowed,
+            // and the position is what made it write into a hidden tab, so it is refused before it
+            // touches the page rather than reported as a mystery failure afterwards.
+            const scoped = scopeSelector(action.selector, windowInfo.token);
+            if (!scoped) {
+                const message = 'the step is pinned to a page position; record this template again';
+                steps.push({seq, ok: false, description: action.description || '', error: message});
+                return {ok: false, error: message, message, steps};
+            }
+            const layout = await pinVisibleTarget(page, scoped);
+            if (layout !== 'ok') {
+                const message = layout === 'hidden'
+                    ? 'the step points at a window that is not on screen'
+                    : 'the step points at a control this window does not have';
+                steps.push({seq, ok: false, description: action.description || '', error: message});
+                return {ok: false, error: message, message, steps};
+            }
             let result;
             try {
                 result = await stagehand.act({
                     description: action.description || '',
                     method: stagehandMethod(action.method),
-                    selector: action.selector,
+                    selector: "xpath=//*[@data-myappx-target='1']",
                     arguments: Array.isArray(action.arguments) ? action.arguments : [],
                 }, {page, variables, timeout: PAGE_STEP_SECONDS * 1000});
             } catch (error) {
@@ -535,6 +897,19 @@ async function run(params) {
     } catch (error) {
         return {ok: false, error: 'step failed', message: scrub(error && error.message ? error.message : error), steps};
     } finally {
+        // The mark only chose the node for this run. Clearing it here also covers a step that
+        // failed halfway, which returned before the old clean-up at the end of the loop.
+        if (page) {
+            try {
+                await page.evaluate(() => {
+                    document.querySelectorAll('[data-myappx-target]').forEach((el) => {
+                        el.removeAttribute('data-myappx-target');
+                    });
+                });
+            } catch {
+                // The page may already be gone with the session.
+            }
+        }
         if (stagehand) {
             try {
                 await stagehand.close();
@@ -555,6 +930,9 @@ async function dispatch(method, params) {
     }
     if (method === 'stagehand.record') {
         return record(body);
+    }
+    if (method === 'stagehand.record.stop') {
+        return recordStop(body);
     }
     if (method === 'stagehand.close') {
         return {ok: true};

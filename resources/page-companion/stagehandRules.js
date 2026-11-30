@@ -101,6 +101,38 @@ function observeStop(token) {
     return token ? null : 'the window did not appear';
 }
 
+/**
+ * How long a stop written on the page still counts.
+ * <p>
+ * A stop can arrive while the recording call is still attaching: the connect allows 20 seconds and
+ * the window wait 8 more, so the flag has to survive that. It must not survive the recording, or a
+ * second press after the first one already finished would end the next recording the moment it
+ * starts.
+ */
+const STOP_REQUEST_WINDOW_MS = 60000;
+
+/**
+ * Whether a stop requested on the page applies to the recording that is starting now.
+ * <p>
+ * The page carries only a timestamp. Reading the clock here, rather than inside the page function,
+ * is what makes the rule testable: a flag older than {@link STOP_REQUEST_WINDOW_MS} belongs to a
+ * recording that already ended, and honouring it would return an empty result for steps the user
+ * has not taken yet.
+ *
+ * @param {number} requestedAt when the stop was written, or 0/undefined when there is none
+ * @param {number} [now]       the current time, injected by tests
+ * @returns {boolean} true when this stop was meant for the recording that is starting
+ */
+function stopRequestFresh(requestedAt, now) {
+    const at = Number(requestedAt) || 0;
+    if (at <= 0) {
+        return false;
+    }
+    const clock = Number(now) || Date.now();
+    const age = clock - at;
+    return age >= 0 && age < STOP_REQUEST_WINDOW_MS;
+}
+
 /** Recording maps a raw DOM event name onto one of METHODS, or nothing when it is not recorded. */
 const RECORDED_EVENTS = {
     click: 'click',
@@ -149,7 +181,10 @@ function controlSelector(spec) {
     }
     const label = String(field.label || '').trim();
     if (label) {
-        return `xpath=//*[normalize-space(text())=${xpathLiteral(label)}]`;
+        // `.` rather than `text()`: a ZK button is usually `<button><span>Save</span></button>`, and
+        // `text()` only reads direct text children. A step that does not raise a DOM event (scrollTo)
+        // has no bubbling to fall back on, so it would miss the label entirely.
+        return `xpath=//*[normalize-space(.)=${xpathLiteral(label)}]`;
     }
     return '';
 }
@@ -165,6 +200,111 @@ function xpathLiteral(value) {
     }
     const parts = text.split("'").map((part) => `'${part}'`);
     return `concat(${parts.join(', "\'", ')})`;
+}
+
+/**
+ * Whether this selector names a node by its position in the document.
+ * <p>
+ * Those are the frozen steps that wrote into a hidden tab: `/html[1]/body[1]/…` resolves to
+ * whatever sits at that position, including a `display:none` copy of the same form. Rejecting them
+ * before the browser is even attached makes the failure immediate and names the fix.
+ */
+function isPositionSelector(selector) {
+    const text = String(selector || '').trim();
+    if (!text) {
+        return true;
+    }
+    const expr = text.startsWith('xpath=') ? text.slice('xpath='.length).trim() : text;
+    return !expr.startsWith('//');
+}
+
+/**
+ * A selector replay can narrow, built from the control's own marks.
+ * <p>
+ * An empty result is a step that must not be saved. A page position would be refused on the next
+ * run, and a control with no instance name, id, button name or text has nothing else to offer.
+ *
+ * @param {object} facts the control's own marks, as {@link controlSelector} reads them
+ * @returns {string} the selector, or '' when the control cannot be named
+ */
+function stableSelector(facts) {
+    const selector = controlSelector(facts);
+    if (!selector || isPositionSelector(selector)) {
+        return '';
+    }
+    return selector;
+}
+
+/**
+ * The selector narrowed to the window this round marked, or null when it cannot be narrowed.
+ * <p>
+ * An attribute XPath such as `//*[@instanceName='Name']` matches one copy per open tab: ZK hides a
+ * tab by setting `display:none` and leaves the DOM in place, so the same field exists five times
+ * and the first one in document order is usually a hidden copy. Prefixing the marked window makes
+ * the selector name the control the user is looking at.
+ * <p>
+ * An absolute path (`/html[1]/body[1]/…`) cannot be narrowed: it already names one node by
+ * position, and adding a prefix would change its meaning. Those are refused by the caller rather
+ * than executed, because executing one is what wrote into a hidden copy.
+ *
+ * @param {string} selector the frozen selector, with or without the `xpath=` prefix
+ * @param {string} token    the `data-myappx-active` value for this round
+ * @returns {string|null} the narrowed selector, or null when it cannot be narrowed
+ */
+function scopeSelector(selector, token) {
+    const text = String(selector || '').trim();
+    const safe = String(token || '').replace(/[^A-Za-z0-9_-]/g, '');
+    if (!text || !safe) {
+        return null;
+    }
+    const expr = text.startsWith('xpath=') ? text.slice('xpath='.length).trim() : text;
+
+    // Only a descendant search from the document root can be re-rooted. `/html[...]` is a path
+    // from the root; `/` alone or a CSS selector is not our shape.
+    if (!expr.startsWith('//')) {
+        return null;
+    }
+    return `xpath=//*[@data-myappx-active=${xpathLiteral(safe)}]${expr}`;
+}
+
+/**
+ * Which of the visible windows the user is actually working in.
+ * <p>
+ * The old rule was "the last `.z-window` in document order", which is a dialog as soon as one is
+ * open: a lookup window is appended after the form, so the marker landed on it and every click on
+ * the form fell outside the marked subtree. A window with editable fields is the form; a dialog
+ * has none of its own. Among windows with fields, the one on top wins — comparing the number of
+ * fields would be arbitrary, since a form and its popup both have some.
+ *
+ * @param {Array<{caption?:string, fields?:number, zIndex?:number, area?:number}>} windows
+ * @returns {number} index of the chosen window, or -1 when nothing is visible
+ */
+function pickTargetWindow(windows) {
+    const list = Array.isArray(windows) ? windows : [];
+    let best = -1;
+    let bestHasFields = false;
+    let bestZ = -1;
+    let bestArea = -1;
+    for (let i = 0; i < list.length; i += 1) {
+        const entry = list[i] || {};
+        const hasFields = (Number(entry.fields) || 0) > 0;
+        const z = Number(entry.zIndex) || 0;
+        const area = Number(entry.area) || 0;
+        if (area <= 0) {
+            continue;
+        }
+        const preferred = hasFields && !bestHasFields;
+        const tiedOnFields = hasFields === bestHasFields;
+        const higher = tiedOnFields && z > bestZ;
+        const sameButBigger = tiedOnFields && z === bestZ && area > bestArea;
+        if (preferred || higher || sameButBigger) {
+            best = i;
+            bestHasFields = hasFields;
+            bestZ = z;
+            bestArea = area;
+        }
+    }
+    return best;
 }
 
 /** Receipt root for this round only. An empty token matches nothing. */
@@ -232,13 +372,19 @@ module.exports = {
     actionProblem,
     classifyObserveError,
     controlSelector,
+    isPositionSelector,
     isShell,
     missingSlots,
     observeStop,
+    pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
     recordedMethod,
+    scopeSelector,
     scrub,
+    stableSelector,
     stagehandMethod,
+    stopRequestFresh,
+    STOP_REQUEST_WINDOW_MS,
     xpathLiteral,
 };

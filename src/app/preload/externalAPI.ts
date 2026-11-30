@@ -58,6 +58,7 @@ import {
     PAGE_ACT,
     PAGE_ASSIST,
     PAGE_CAPTURE_STEPS,
+    PAGE_CAPTURE_STOP,
     PAGE_OBSERVE,
     PAGE_RECORD,
     PAGE_REPLAY,
@@ -83,6 +84,7 @@ const desktopAPI: DesktopAPI & {
     pageReplay: (body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number}>; variables?: Record<string, string>}) => Promise<unknown>;
     pageObserve: (body: {instruction: string; endpoint: string; token: string}) => Promise<unknown>;
     pageCaptureSteps: (body: {durationMs?: number; slot?: string}) => Promise<unknown>;
+    pageCaptureStop: () => Promise<unknown>;
 } = {
 
     // Initialization
@@ -176,6 +178,7 @@ const desktopAPI: DesktopAPI & {
     pageReplay: (body) => ipcRenderer.invoke(PAGE_REPLAY, body),
     pageObserve: (body) => ipcRenderer.invoke(PAGE_OBSERVE, body),
     pageCaptureSteps: (body) => ipcRenderer.invoke(PAGE_CAPTURE_STEPS, body),
+    pageCaptureStop: () => ipcRenderer.invoke(PAGE_CAPTURE_STOP),
 };
 contextBridge.exposeInMainWorld('desktopAPI', desktopAPI);
 

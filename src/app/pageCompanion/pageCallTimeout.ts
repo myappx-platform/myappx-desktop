@@ -62,5 +62,9 @@ export function callTimeoutMs(method: string, actionCount = 0): number {
         // The recording deadline plus the connect and close around it.
         return secondsToMs(PAGE_RECORD_SECONDS + PAGE_OPEN_SECONDS);
     }
+    if (method === 'stagehand.record.stop') {
+        // One page lookup and one evaluate; the host gives up on the socket after 5 seconds.
+        return secondsToMs(10);
+    }
     return secondsToMs(PAGE_OPEN_SECONDS);
 }
