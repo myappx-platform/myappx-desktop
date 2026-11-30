@@ -240,7 +240,11 @@ async function openCdpSession(endpoint: string, pageUrl: string): Promise<Screen
     };
 }
 
-class CanvasEncoder implements ClipEncoder {
+/**
+ * The hidden `BrowserWindow` that turns screencast frames into a webm. Exported for its close
+ * policy: destroying a window whose page is still loading killed the whole process.
+ */
+export class CanvasEncoder implements ClipEncoder {
     private win: BrowserWindow | undefined;
     private closed = false;
     private pending = 0;
@@ -248,7 +252,13 @@ class CanvasEncoder implements ClipEncoder {
     private readonly ready: Promise<void>;
 
     constructor() {
-        this.ready = this.open();
+        // `open()` can fail (the hidden page is not reachable for any reason). The failure is kept
+        // in `ready`, which every push and finish awaits: a rejected load that nobody awaits is an
+        // unhandled rejection, and that is what surfaced as the "app quit unexpectedly" dialog.
+        this.ready = this.open().catch((error: Error) => {
+            log.warn(`Encoder window could not be opened: ${error?.message ?? error}`);
+            this.destroy();
+        });
     }
 
     push(jpeg: Buffer): void {
@@ -288,13 +298,32 @@ class CanvasEncoder implements ClipEncoder {
         this.destroy();
     }
 
+    /**
+     * Close the hidden window, but never while its page is still loading.
+     * <p>
+     * Destroying a `BrowserWindow` whose `loadURL` has not settled takes the whole Electron process
+     * down: loading a `data:` page, then destroying the window before it finished, exited with
+     * STATUS_ACCESS_VIOLATION and left the "app quit unexpectedly" dialog behind. Stopping a
+     * recording right after pressing record is exactly that race, because the encoder window is
+     * still loading. Deferring to `did-stop-loading` was measured to be safe, so a close requested
+     * mid-load waits for the page instead of pulling the window from under it.
+     */
     private destroy(): void {
         this.closed = true;
         const win = this.win;
         this.win = undefined;
-        if (win && !win.isDestroyed()) {
-            win.destroy();
+        if (!win || win.isDestroyed()) {
+            return;
         }
+        if (win.webContents.isLoading()) {
+            win.webContents.once('did-stop-loading', () => {
+                if (!win.isDestroyed()) {
+                    win.destroy();
+                }
+            });
+            return;
+        }
+        win.destroy();
     }
 
     private async open(): Promise<void> {
