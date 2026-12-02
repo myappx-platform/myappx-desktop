@@ -12,7 +12,7 @@ import {Logger} from 'common/log';
 import {readCdpPort} from './cdpPort';
 import {companionRoots} from './mcpLaunch';
 import pageCompanion from './pageCompanion';
-import {PageRecorder, type ClipEncoder, type RecordReport, type ScreencastSession} from './pageRecorder';
+import {PageRecorder, type ClipEncoder, type RecordReport, RECORDER_UNAVAILABLE, type ScreencastSession} from './pageRecorder';
 import {webuiKey} from './tabPick';
 
 const log = new Logger('PageRecorder');
@@ -106,37 +106,78 @@ type ChromiumLike = {
 
 let connected: {endpoint: string; browser: CdpBrowser} | undefined;
 
-function loadChromium(): ChromiumLike | undefined {
+type PlaywrightCandidate = {
+
+    /** `package.json` whose directory the module is resolved and loaded from. */
+    pkg: string;
+
+    /** Package that exports `chromium`. */
+    module: string;
+};
+
+/**
+ * Where a bundled Playwright may live, best first.
+ * <p>
+ * `playwright-core` is a peer of Stagehand and a dependency of `@playwright/mcp`, and the two
+ * disagree on the version (`^1.55.1` against a prerelease), so npm does not always hoist it to the
+ * top of `node_modules`. Asking only for the hoisted copy is what made the recorder report "not
+ * available" on an install that had Playwright all along: `playwright` stays at the top and
+ * exports the same `chromium`, and the MCP copy is always beside the CLI we already launch.
+ */
+export function playwrightEntryCandidates(root: string): PlaywrightCandidate[] {
+    const tree = path.join(root, 'node_modules');
+    return [
+        {pkg: path.join(tree, 'playwright-core', 'package.json'), module: 'playwright-core'},
+        {pkg: path.join(tree, 'playwright', 'package.json'), module: 'playwright'},
+        {pkg: path.join(tree, '@playwright', 'mcp', 'package.json'), module: 'playwright-core'},
+    ];
+}
+
+function codedError(code: string, message: string): Error {
+    const error = new Error(message);
+    (error as Error & {code?: string}).code = code;
+    return error;
+}
+
+function loadChromium(): ChromiumLike {
     const roots = companionRoots(process.resourcesPath, __dirname);
+    const misses: string[] = [];
     for (const root of roots) {
-        const pkg = path.join(root, 'node_modules', 'playwright-core', 'package.json');
-        if (!fs.existsSync(pkg)) {
-            continue;
-        }
-        try {
-            // Webpack rewrites a direct createRequire() call to undefined when the
-            // path is not a literal. Look the factory up so the bundle keeps it.
-            const factory = (nodeModule as unknown as Record<string, (from: string) => NodeRequire>).createRequire;
-            const loaded = factory(pkg)('playwright-core') as {chromium?: ChromiumLike};
-            if (loaded.chromium) {
-                return loaded.chromium;
+        for (const candidate of playwrightEntryCandidates(root)) {
+            if (!fs.existsSync(candidate.pkg)) {
+                misses.push(`${candidate.pkg} (no such file)`);
+                continue;
             }
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'error';
-            log.warn(`Playwright did not load: ${message.slice(0, 200)}`);
+            try {
+                // Webpack rewrites a direct createRequire() call to undefined when the
+                // path is not a literal. Look the factory up so the bundle keeps it.
+                const factory = (nodeModule as unknown as Record<string, (from: string) => NodeRequire>).createRequire;
+                const loaded = factory(candidate.pkg)(candidate.module) as {chromium?: ChromiumLike};
+                if (loaded.chromium) {
+                    return loaded.chromium;
+                }
+                misses.push(`${candidate.pkg} (no chromium export)`);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'error';
+                misses.push(`${candidate.pkg} (${message.slice(0, 120)})`);
+            }
         }
     }
-    log.warn(`Playwright was not found. Looked in ${roots.join(' | ')}`);
-    return undefined;
+    log.warn(`Playwright was not found. Tried ${misses.join(' | ')}`);
+    throw codedError('playwright-missing', 'playwright missing');
 }
 
 async function connect(endpoint: string): Promise<CdpBrowser> {
     if (connected?.endpoint === endpoint) {
         return connected.browser;
     }
-    const chromium = loadChromium();
-    if (!chromium) {
-        throw new Error('playwright missing');
+    let chromium: ChromiumLike;
+    try {
+        chromium = loadChromium();
+    } catch {
+        // The recorder cannot work on this install. Report it as its own failure so the panel
+        // does not tell the user to try again on a page whose only problem is a missing library.
+        throw codedError(RECORDER_UNAVAILABLE, 'recorder unavailable');
     }
 
     // Keep this socket for the life of the app. browser.close() on a

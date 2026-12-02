@@ -172,6 +172,26 @@ describe('page recorder', () => {
         expect(other.opens()).toBe(0);
     });
 
+    /**
+     * A missing Playwright is not a CDP problem: the port is open and the page is fine. Reporting
+     * it as `no-cdp` told the user to retry, which never works, and hid the real cause from the
+     * log. The host's own code has to survive the trip to the panel.
+     */
+    it('reports a broken recorder instead of blaming CDP', async () => {
+        const broken = harness({
+            openSession: () => Promise.reject(Object.assign(new Error('recorder unavailable'), {code: 'recorder-unavailable'})),
+        });
+        await expect(broken.recorder.handle({op: 'start'})).resolves.toMatchObject({
+            ok: false,
+            error: 'recorder-unavailable',
+        });
+    });
+
+    it('keeps an unknown session failure as no-cdp', async () => {
+        const other = harness({openSession: () => Promise.reject(new Error('boom'))});
+        await expect(other.recorder.handle({op: 'start'})).resolves.toMatchObject({ok: false, error: 'no-cdp'});
+    });
+
     it('does not keep an empty encoding', async () => {
         const box = harness({
             openEncoder: () => ({

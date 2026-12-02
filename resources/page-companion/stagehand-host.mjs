@@ -19,6 +19,7 @@ import {
     receiptSelector,
     recordedMethod,
     scopeSelector,
+    withoutFocusClicks,
     scrub,
     stableSelector,
     stagehandMethod,
@@ -677,7 +678,8 @@ async function recordStop(params) {
 function keepRecorded(events, slot) {
     const actions = [];
     let slotUsed = false;
-    for (const item of events || []) {
+    // A click that only focused a field is dropped when the change on that same field is kept.
+    for (const item of withoutFocusClicks(events, slot)) {
         const method = recordedMethod(item.event);
         if (!method) {
             continue;

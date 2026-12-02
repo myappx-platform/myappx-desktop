@@ -6,6 +6,18 @@ import {randomUUID} from 'crypto';
 export const RECORD_LIMIT_MS = 600_000;
 const WATCH_MS = 1000;
 
+/**
+ * The host has no usable Playwright, so no session can start.
+ * <p>
+ * Its own code because a missing library is not a CDP problem: the port is open and the page is
+ * fine. Folding it into `no-cdp` hid that from the user and from the log, so the panel said "try
+ * again" for a state only a reinstall fixes.
+ */
+export const RECORDER_UNAVAILABLE = 'recorder-unavailable';
+
+/** Failure codes from the host that are worth reporting as they are. */
+const HOST_CODES = new Set([RECORDER_UNAVAILABLE]);
+
 const CLIP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type RecordReport = {
@@ -59,6 +71,12 @@ type Live = {
 
 function fail(error: string): RecordReport {
     return {ok: false, kind: 'record', error};
+}
+
+/** A host failure worth reporting as-is, or `no-cdp` for anything else that stopped the session. */
+function sessionError(error: unknown): string {
+    const code = (error as {code?: unknown} | undefined)?.code;
+    return typeof code === 'string' && HOST_CODES.has(code) ? code : 'no-cdp';
 }
 
 function isWebui(url: string | undefined): url is string {
@@ -172,7 +190,7 @@ export class PageRecorder {
             }
             this.armTimers();
             return {ok: true, kind: 'record', recording: true, startedAt};
-        } catch {
+        } catch (error) {
             const live = this.live;
             this.live = undefined;
             if (live) {
@@ -182,7 +200,7 @@ export class PageRecorder {
                 await session?.close().catch(() => undefined);
                 await encoder.cancel().catch(() => undefined);
             }
-            return fail('no-cdp');
+            return fail(sessionError(error));
         } finally {
             this.starting = false;
         }

@@ -11,6 +11,7 @@ const {
     pickWebuiPage,
     receiptSelector,
     recordedMethod,
+    withoutFocusClicks,
     scopeSelector,
     scrub,
     stableSelector,
@@ -117,6 +118,29 @@ describe('stagehand host rules', () => {
 
         const sameText = new Error('1200 of 1000 tokens used in this Day.');
         expect(classifyObserveError(sameText, true)).toBe('observe failed');
+    });
+
+    it('drops the click that only focused a field whose text change is kept', () => {
+        const name = {instanceName: 'name', label: '名称'};
+        const refresh = {id: 'Refresh', label: '刷新'};
+        const events = [
+            {...name, event: 'click'},
+            {...name, event: 'change', value: 'Patio'},
+            {...refresh, event: 'click'},
+        ];
+        const kept = withoutFocusClicks(events, 'name');
+        expect(kept.map((item) => item.event)).toEqual(['change', 'click']);
+        expect(kept[1].id).toBe('Refresh');
+
+        // No slot: the text change is discarded later, so the click is the only record of the field.
+        expect(withoutFocusClicks(events, '').map((item) => item.event)).toEqual(['click', 'change', 'click']);
+
+        // A double click is its own step. The click before it is not a focus for a text change.
+        const row = {instanceName: 'row', label: 'row'};
+        expect(withoutFocusClicks([
+            {...row, event: 'click'},
+            {...row, event: 'dblclick'},
+        ], 'name')).toHaveLength(2);
     });
 
     it('records only a click, a double click and a committed text change', () => {

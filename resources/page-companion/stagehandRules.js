@@ -151,6 +151,69 @@ function recordedMethod(eventName) {
 }
 
 /**
+ * A raw event this recorder would turn into a step, or null.
+ * The same facts {@code keepRecorded} requires: a known method, a stable selector, and a label.
+ */
+function recordableEvent(item) {
+    const method = recordedMethod(item && item.event);
+    if (!method) {
+        return null;
+    }
+    const selector = controlSelector(item);
+    if (!selector) {
+        return null;
+    }
+    const description = String((item && (item.label || item.instanceName || item.buttonName)) || '').trim();
+    if (!description) {
+        return null;
+    }
+    return {method, selector};
+}
+
+/**
+ * Drop a click that only placed the caret in a field.
+ * <p>
+ * Focusing the name box and then typing fires a click and then a change on the same control.
+ * Keeping both made that one field into two steps. The click stays when the change will not be
+ * saved (no slot name, or the slot was already used), because then the click is the only record
+ * of the control.
+ *
+ * @param {Array<object>} events raw page events
+ * @param {string} slot slot name for the first text change, or '' when clicks are all that is kept
+ * @returns {Array<object>} the events, without those focus clicks
+ */
+function withoutFocusClicks(events, slot) {
+    const list = Array.isArray(events) ? events : [];
+    const slotName = String(slot || '').trim();
+    let slotUsed = false;
+    const drop = new Set();
+    for (let i = 0; i < list.length; i += 1) {
+        const current = recordableEvent(list[i]);
+        if (!current) {
+            continue;
+        }
+        if (current.method === 'click') {
+            let next = null;
+            for (let j = i + 1; j < list.length; j += 1) {
+                next = recordableEvent(list[j]);
+                if (next) {
+                    break;
+                }
+            }
+            if (next && next.method === 'fill' && next.selector === current.selector
+                    && slotName && !slotUsed) {
+                drop.add(i);
+                continue;
+            }
+        }
+        if (current.method === 'fill' && slotName && !slotUsed) {
+            slotUsed = true;
+        }
+    }
+    return list.filter((item, index) => !drop.has(index));
+}
+
+/**
  * A selector built from what the control is, not from where it sits.
  * <p>
  * The published template this replaces carried `/html[1]/body[1]/div[1]/…/input[1]`. That path
@@ -380,6 +443,7 @@ module.exports = {
     pickWebuiPage,
     receiptSelector,
     recordedMethod,
+    withoutFocusClicks,
     scopeSelector,
     scrub,
     stableSelector,

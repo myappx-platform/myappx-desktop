@@ -11,6 +11,8 @@
  * does not become an unhandled rejection.
  */
 
+import path from 'path';
+
 const mockWebContents = {
     isLoading: jest.fn(() => false),
     once: jest.fn(),
@@ -43,7 +45,31 @@ jest.mock('app/pageCompanion/mcpLaunch', () => ({companionRoots: () => []}));
 jest.mock('app/pageCompanion/tabPick', () => ({webuiKey: () => ''}));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const {CanvasEncoder} = require('app/pageCompanion/pageRecorderHost');
+const {CanvasEncoder, playwrightEntryCandidates} = require('app/pageCompanion/pageRecorderHost');
+
+describe('playwright loading', () => {
+    /**
+     * npm does not hoist `playwright-core` on every install: Stagehand peers it at `^1.55.1` while
+     * `@playwright/mcp` pins a prerelease, so the two copies end up nested. Probing only the
+     * hoisted path is what reported "Page recorder is not available" on an install that had
+     * Playwright all along, so the order of the fallbacks is pinned here.
+     */
+    it('offers the hoisted core, then playwright, then the MCP copy', () => {
+        const candidates = playwrightEntryCandidates('/opt/app/page-companion');
+        const tree = path.join('/opt/app/page-companion', 'node_modules');
+        expect(candidates).toEqual([
+            {pkg: path.join(tree, 'playwright-core', 'package.json'), module: 'playwright-core'},
+            {pkg: path.join(tree, 'playwright', 'package.json'), module: 'playwright'},
+            {pkg: path.join(tree, '@playwright', 'mcp', 'package.json'), module: 'playwright-core'},
+        ]);
+    });
+
+    it('never asks a candidate for a package it does not depend on', () => {
+        const modules = playwrightEntryCandidates('/opt/app/page-companion').
+            map((candidate) => candidate.module);
+        expect(new Set(modules)).toEqual(new Set(['playwright-core', 'playwright']));
+    });
+});
 
 describe('canvas encoder window', () => {
     beforeEach(() => {
