@@ -361,7 +361,7 @@ async function record(params) {
     // cannot end a later recording before the user has done anything.
     recordingInFlight = true;
     try {
-        stagehand = await openSession(port, false);
+        stagehand = await openSession(port, Boolean(modelOptions(params)), params);
         page = choosePage(stagehand, params.preferredUrl);
         if (!page) {
             return {ok: false, error: 'the webui page was not found', actions: []};
@@ -387,7 +387,7 @@ async function record(params) {
             maxActions: PAGE_MAX_ACTIONS,
             stopRequested: stopRequestFresh(requestedAt),
         });
-        const actions = keepRecorded(raw && raw.events, slot);
+        const actions = await fillUnmarked(stagehand, page, keepRecorded(raw && raw.events, slot), params);
         if (actions.length === 0) {
             // A person ended it before touching anything. Saying "nothing was recorded" blames the
             // page for a stop that arrived first; events that were dropped for having no slot are
@@ -674,6 +674,39 @@ async function recordStop(params) {
     }
 }
 
+/**
+ * One look at the page for steps that have a label but no stable mark.
+ * A match has to name the same control. Anything still unmarked is left out.
+ */
+async function fillUnmarked(stagehand, page, actions, params) {
+    const list = Array.isArray(actions) ? actions : [];
+    const missing = list.filter((action) => !action.selector);
+    if (!missing.length || !modelOptions(params) || !stagehand || !page) {
+        return list.filter((action) => action.selector);
+    }
+    try {
+        const observed = await stagehand.observe(
+            'List the controls that can be clicked or filled. Prefer instanceName and button name.',
+            {page, timeout: 20000},
+        );
+        const found = Array.isArray(observed) ? observed : [];
+        for (const action of missing) {
+            const match = found.find((item) => {
+                const description = String((item && (item.description || item.label)) || '').trim();
+                const selector = String((item && item.selector) || '');
+                return description === action.description && selector.startsWith('xpath=//');
+            });
+            if (match) {
+                action.selector = String(match.selector);
+                delete action.needsMark;
+            }
+        }
+    } catch {
+        // Steps that already have a mark are still returned.
+    }
+    return list.filter((action) => action.selector);
+}
+
 /** Turn the raw page facts into frozen actions, dropping what a replay must not carry. */
 function keepRecorded(events, slot) {
     const actions = [];
@@ -685,24 +718,40 @@ function keepRecorded(events, slot) {
             continue;
         }
         const selector = controlSelector(item);
-        if (!selector) {
-            continue;
-        }
         const description = String(item.label || item.instanceName || item.buttonName || '').trim();
         if (!description) {
             continue;
         }
+        const column = String(item.instanceName || '').trim();
+        const button = String(item.buttonName || '').trim();
+        const marks = {};
+        if (column) {
+            marks.column = column;
+        }
+        if (button) {
+            marks.button = button;
+        }
         if (method === 'fill') {
-            // A text change without a slot name would freeze the value the user happened to type.
-            // Only the first one is templated, matching PageTemplateRules.freeze.
-            if (!slot || slotUsed) {
+            // The first text change becomes a slot named after the column. Later changes are not
+            // frozen, so a typed value never becomes part of the template.
+            const slotName = slot || column.replace(/[^A-Za-z0-9_]/g, '') || 'value';
+            if (slotUsed || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(slotName)) {
+                continue;
+            }
+            if (!selector) {
+                actions.push({description, method: 'fill', selector: '', arguments: [`%${slotName}%`], needsMark: true, ...marks});
+                slotUsed = true;
                 continue;
             }
             slotUsed = true;
-            actions.push({description, method: 'fill', selector, arguments: [`%${slot}%`]});
+            actions.push({description, method: 'fill', selector, arguments: [`%${slotName}%`], ...marks});
             continue;
         }
-        actions.push({description, method, selector, arguments: []});
+        if (!selector) {
+            actions.push({description, method, selector: '', arguments: [], needsMark: true, ...marks});
+            continue;
+        }
+        actions.push({description, method, selector, arguments: [], ...marks});
     }
     return actions.map((action, index) => ({...action, seq: (index + 1) * 10}));
 }
