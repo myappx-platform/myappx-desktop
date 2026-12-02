@@ -487,12 +487,15 @@ export const pageObserveSchema = Joi.object({
 });
 
 /**
- * A step recording. {@code slot} is optional: without it a text change is not recorded at all,
- * because a fill with no placeholder would replay whatever the user happened to type.
+ * A step recording. {@code slot} is optional: without it the first text change is named after its
+ * column. {@code endpoint} and {@code token} are optional too: with them the host makes one
+ * observation after the stop to name controls that had no stable mark.
  */
 export const pageCaptureStepsSchema = Joi.object({
     durationMs: Joi.number().integer().min(1000).max(600000).optional(),
     slot: Joi.string().pattern(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).optional().allow(''),
+    endpoint: Joi.string().uri({scheme: ['http', 'https']}).optional().allow(''),
+    token: Joi.string().min(16).max(4096).optional().allow(''),
 });
 
 export const pageRecordSchema = Joi.alternatives().try(

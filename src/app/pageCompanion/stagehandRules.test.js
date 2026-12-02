@@ -132,7 +132,11 @@ describe('stagehand host rules', () => {
         expect(kept.map((item) => item.event)).toEqual(['change', 'click']);
         expect(kept[1].id).toBe('Refresh');
 
-        // No slot: the text change is discarded later, so the click is the only record of the field.
+        // No slot name: the recording names the first change after its own column, so the click
+        // that only focused that field is still a duplicate.
+        expect(withoutFocusClicks(events, '', {firstFillSlots: true}).map((item) => item.event))
+            .toEqual(['change', 'click']);
+        // Without that option the text change is discarded, so the click is the only record.
         expect(withoutFocusClicks(events, '').map((item) => item.event)).toEqual(['click', 'change', 'click']);
 
         // A double click is its own step. The click before it is not a focus for a text change.

@@ -83,7 +83,7 @@ const desktopAPI: DesktopAPI & {
     pageRecord: (action: {op: string; id?: string}) => Promise<unknown>;
     pageReplay: (body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number}>; variables?: Record<string, string>}) => Promise<unknown>;
     pageObserve: (body: {instruction: string; endpoint: string; token: string}) => Promise<unknown>;
-    pageCaptureSteps: (body: {durationMs?: number; slot?: string}) => Promise<unknown>;
+    pageCaptureSteps: (body: {durationMs?: number; slot?: string; endpoint?: string; token?: string}) => Promise<unknown>;
     pageCaptureStop: () => Promise<unknown>;
 } = {
 

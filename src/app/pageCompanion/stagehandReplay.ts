@@ -22,6 +22,10 @@ type PageReport = {
     actions?: FrozenAction[];
     steps?: Array<{seq: number; ok: boolean; description?: string; error?: string}>;
     extractError?: string;
+    /** Steps that had no stable control and were left out of the recording. */
+    dropped?: string[];
+    /** True when the last edit removed an unstable action from the page. */
+    stopped?: boolean;
 };
 
 export type ReplayBody = {
@@ -70,7 +74,7 @@ export async function replayFrozen(body: ReplayBody): Promise<PageReport> {
  * No model is involved: the page reports the controls that were touched and this returns them
  * as frozen actions. The plugin decides whether they may be saved.
  */
-export async function recordSteps(body: {durationMs?: number; slot?: string}): Promise<PageReport> {
+export async function recordSteps(body: {durationMs?: number; slot?: string; endpoint?: string; token?: string}): Promise<PageReport> {
     const port = readCdpPort();
     if (!port) {
         return {ok: false, error: 'cdp is not open', actions: []};
@@ -80,6 +84,10 @@ export async function recordSteps(body: {durationMs?: number; slot?: string}): P
         preferredUrl: preferredUrl(),
         durationMs: body && body.durationMs ? body.durationMs : undefined,
         slot: body && body.slot ? body.slot : '',
+        // Present only when the panel minted a capture token: the host then makes one observation
+        // after the stop for the steps that had no stable mark.
+        endpoint: body && body.endpoint ? body.endpoint : '',
+        token: body && body.token ? body.token : '',
     });
     return asReport(result);
 }

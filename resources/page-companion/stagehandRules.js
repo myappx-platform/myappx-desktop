@@ -180,11 +180,14 @@ function recordableEvent(item) {
  *
  * @param {Array<object>} events raw page events
  * @param {string} slot slot name for the first text change, or '' when clicks are all that is kept
+ * @param {{firstFillSlots?: boolean}} [options] {@code firstFillSlots} when the first change will
+ *        become a slot named after its own column, so the pairing holds with no name supplied
  * @returns {Array<object>} the events, without those focus clicks
  */
-function withoutFocusClicks(events, slot) {
+function withoutFocusClicks(events, slot, options) {
     const list = Array.isArray(events) ? events : [];
     const slotName = String(slot || '').trim();
+    const templates = Boolean(slotName) || Boolean(options && options.firstFillSlots);
     let slotUsed = false;
     const drop = new Set();
     for (let i = 0; i < list.length; i += 1) {
@@ -201,12 +204,12 @@ function withoutFocusClicks(events, slot) {
                 }
             }
             if (next && next.method === 'fill' && next.selector === current.selector
-                    && slotName && !slotUsed) {
+                    && templates && !slotUsed) {
                 drop.add(i);
                 continue;
             }
         }
-        if (current.method === 'fill' && slotName && !slotUsed) {
+        if (current.method === 'fill' && templates && !slotUsed) {
             slotUsed = true;
         }
     }

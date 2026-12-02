@@ -387,7 +387,8 @@ async function record(params) {
             maxActions: PAGE_MAX_ACTIONS,
             stopRequested: stopRequestFresh(requestedAt),
         });
-        const actions = await fillUnmarked(stagehand, page, keepRecorded(raw && raw.events, slot), params);
+        const recorded = await fillUnmarked(stagehand, page, keepRecorded(raw && raw.events, slot), params);
+        const actions = recorded.actions;
         if (actions.length === 0) {
             // A person ended it before touching anything. Saying "nothing was recorded" blames the
             // page for a stop that arrived first; events that were dropped for having no slot are
@@ -396,9 +397,9 @@ async function record(params) {
             const message = empty && raw && raw.stopped
                 ? 'the recording was stopped before anything was captured'
                 : 'nothing was recorded';
-            return {ok: false, error: message, actions: []};
+            return {ok: false, error: message, actions: [], dropped: recorded.dropped};
         }
-        return {ok: true, actions, caption: (raw && raw.caption) || ''};
+        return {ok: true, actions, caption: (raw && raw.caption) || '', dropped: recorded.dropped};
     } catch (error) {
         return {ok: false, error: scrub(error && error.message ? error.message : error), actions: []};
     } finally {
@@ -674,15 +675,12 @@ async function recordStop(params) {
     }
 }
 
-/**
- * One look at the page for steps that have a label but no stable mark.
- * A match has to name the same control. Anything still unmarked is left out.
- */
+/** One look at the page for steps that have a label but no stable mark. */
 async function fillUnmarked(stagehand, page, actions, params) {
     const list = Array.isArray(actions) ? actions : [];
     const missing = list.filter((action) => !action.selector);
     if (!missing.length || !modelOptions(params) || !stagehand || !page) {
-        return list.filter((action) => action.selector);
+        return {actions: list.filter((action) => action.selector), dropped: missing.map((action) => action.description)};
     }
     try {
         const observed = await stagehand.observe(
@@ -704,7 +702,9 @@ async function fillUnmarked(stagehand, page, actions, params) {
     } catch {
         // Steps that already have a mark are still returned.
     }
-    return list.filter((action) => action.selector);
+    const kept = list.filter((action) => action.selector);
+    const dropped = list.filter((action) => !action.selector).map((action) => action.description);
+    return {actions: kept, dropped};
 }
 
 /** Turn the raw page facts into frozen actions, dropping what a replay must not carry. */
@@ -712,7 +712,8 @@ function keepRecorded(events, slot) {
     const actions = [];
     let slotUsed = false;
     // A click that only focused a field is dropped when the change on that same field is kept.
-    for (const item of withoutFocusClicks(events, slot)) {
+    // The first change is always a slot (named after its column when none was supplied).
+    for (const item of withoutFocusClicks(events, slot, {firstFillSlots: true})) {
         const method = recordedMethod(item.event);
         if (!method) {
             continue;

@@ -344,7 +344,7 @@ function initializeInterCommunicationEventListeners() {
         [pageObserveSchema],
     ));
     ipcMain.handle(PAGE_CAPTURE_STEPS, ipcValidate(
-        (_event: IpcMainInvokeEvent, body: {durationMs?: number; slot?: string}) => recordSteps(body || {}),
+        (_event: IpcMainInvokeEvent, body: {durationMs?: number; slot?: string; endpoint?: string; token?: string}) => recordSteps(body || {}),
         [pageCaptureStepsSchema],
     ));
     ipcMain.handle(PAGE_CAPTURE_STOP, ipcValidate(
