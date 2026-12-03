@@ -11,6 +11,8 @@ const {
     pickWebuiPage,
     receiptSelector,
     recordedMethod,
+    selectorMatchesMark,
+    slotNameFor,
     withoutFocusClicks,
     scopeSelector,
     scrub,
@@ -145,6 +147,22 @@ describe('stagehand host rules', () => {
             {...row, event: 'click'},
             {...row, event: 'dblclick'},
         ], 'name')).toHaveLength(2);
+    });
+
+    it('matches an observed selector by the recorded column or button name', () => {
+        expect(selectorMatchesMark("xpath=//*[@instanceName='Name']", 'Name')).toBe(true);
+        expect(selectorMatchesMark("xpath=//button[@name='Refresh']", 'Refresh')).toBe(true);
+        // The model's description is not the match, and a document position is not a selector.
+        expect(selectorMatchesMark('xpath=/html[1]/body[1]/input[1]', 'Name')).toBe(false);
+        expect(selectorMatchesMark("xpath=//*[@instanceName='Value']", 'Name')).toBe(false);
+        expect(selectorMatchesMark("xpath=//*[@instanceName='Name']", '')).toBe(false);
+    });
+
+    it('names a digit-leading column as the value slot', () => {
+        expect(slotNameFor('', 'Name')).toBe('Name');
+        expect(slotNameFor('', '123Field')).toBe('value');
+        expect(slotNameFor('', '名称')).toBe('value');
+        expect(slotNameFor('product', '123Field')).toBe('product');
     });
 
     it('records only a click, a double click and a committed text change', () => {

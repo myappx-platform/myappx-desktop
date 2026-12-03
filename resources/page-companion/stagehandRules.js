@@ -285,6 +285,50 @@ function isPositionSelector(selector) {
 }
 
 /**
+ * Whether an observed selector names the recorded control.
+ * <p>
+ * The model's description rarely equals the label the page showed, so the match is the column or
+ * button name carried inside the selector. A path that only names a document position is refused
+ * even when that name happens to appear in it.
+ *
+ * @param {string} selector the selector the observation returned
+ * @param {string} mark     the recorded instanceName or button name
+ * @returns {boolean} true when this selector may be kept for that step
+ */
+function selectorMatchesMark(selector, mark) {
+    const name = String(mark || '').trim();
+    const text = String(selector || '');
+    if (!name || isPositionSelector(text)) {
+        return false;
+    }
+    // Quoted, so a column called Name does not match the attribute instanceName.
+    return text.includes(`'${name}'`) || text.includes(`"${name}"`);
+}
+
+/**
+ * The placeholder name for the first text change.
+ * <p>
+ * A name the caller supplied is kept as-is, and a later check refuses one that is not a slot name.
+ * A column that is empty, not Latin, or starts with a digit cannot be a slot name, so the fill
+ * uses {@code value} instead of being dropped.
+ *
+ * @param {string} slot   the name supplied with the recording, or ''
+ * @param {string} column the control's instanceName
+ * @returns {string} the slot name to freeze
+ */
+function slotNameFor(slot, column) {
+    const supplied = String(slot || '').trim();
+    if (supplied) {
+        return supplied;
+    }
+    const fromColumn = String(column || '').replace(/[^A-Za-z0-9_]/g, '');
+    if (/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(fromColumn)) {
+        return fromColumn;
+    }
+    return 'value';
+}
+
+/**
  * A selector replay can narrow, built from the control's own marks.
  * <p>
  * An empty result is a step that must not be saved. A page position would be refused on the next
@@ -439,6 +483,8 @@ module.exports = {
     classifyObserveError,
     controlSelector,
     isPositionSelector,
+    selectorMatchesMark,
+    slotNameFor,
     isShell,
     missingSlots,
     observeStop,

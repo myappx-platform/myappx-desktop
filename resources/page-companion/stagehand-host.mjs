@@ -8,6 +8,8 @@ import {
     classifyObserveError,
     controlSelector,
     isPositionSelector,
+    selectorMatchesMark,
+    slotNameFor,
     isShell,
     missingSlots,
     observeStop,
@@ -689,11 +691,8 @@ async function fillUnmarked(stagehand, page, actions, params) {
         );
         const found = Array.isArray(observed) ? observed : [];
         for (const action of missing) {
-            const match = found.find((item) => {
-                const description = String((item && (item.description || item.label)) || '').trim();
-                const selector = String((item && item.selector) || '');
-                return description === action.description && selector.startsWith('xpath=//');
-            });
+            const mark = String(action.column || action.button || '').trim();
+            const match = found.find((item) => selectorMatchesMark(item && item.selector, mark));
             if (match) {
                 action.selector = String(match.selector);
                 delete action.needsMark;
@@ -735,7 +734,7 @@ function keepRecorded(events, slot) {
         if (method === 'fill') {
             // The first text change becomes a slot named after the column. Later changes are not
             // frozen, so a typed value never becomes part of the template.
-            const slotName = slot || column.replace(/[^A-Za-z0-9_]/g, '') || 'value';
+            const slotName = slotNameFor(slot, column);
             if (slotUsed || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(slotName)) {
                 continue;
             }
