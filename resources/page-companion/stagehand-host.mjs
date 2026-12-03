@@ -10,6 +10,7 @@ import {
     isPositionSelector,
     selectorMatchesMark,
     slotNameFor,
+    alignVariables,
     isShell,
     missingSlots,
     observeStop,
@@ -147,31 +148,51 @@ function choosePage(stagehand, preferredUrl) {
 }
 
 /**
+ * The roots a recording or a replay may act inside.
+ * <p>
+ * `.z-window` covers a form and an info window, which are ZK Windows. It does not cover a standard
+ * data window (its content is a Vlayout) or a workflow panel (a Borderlayout), so those two
+ * surfaces had no candidate at all and every recording there failed with "the window did not
+ * appear". A tab panel is the other place a surface lives, so it is a candidate too.
+ * <p>
+ * Passed into each `evaluate` rather than read from the module scope: the page cannot see this
+ * file's constants.
+ */
+const ACTIVE_ROOT_SELECTOR = '.z-window, .z-tabpanel';
+
+/**
  * Mark the window the user is working in and answer its caption plus a token.
  * <p>
  * The marker is what scopes replay and recording. Choosing by document order made a lookup dialog
  * the active window whenever one was open, so the marker landed on the dialog and every click on
  * the form fell outside it. {@link pickTargetWindow} prefers a window that has editable fields.
+ * <p>
+ * A tab panel showing a background tab is kept in the DOM with `display: none`, so the visibility
+ * check that already skipped hidden windows skips it too.
  */
 async function activeWindow(page) {
-    const candidates = await page.evaluate(() => {
-        return Array.from(document.querySelectorAll('.z-window')).map((el, index) => {
+    const candidates = await page.evaluate((rootSelector) => {
+        return Array.from(document.querySelectorAll(rootSelector)).map((el, index) => {
             const style = window.getComputedStyle(el);
             const rect = el.getBoundingClientRect();
             if (style.display === 'none' || style.visibility === 'hidden' || !el.getClientRects().length) {
                 return {index, visible: false};
             }
             const captionEl = el.querySelector('.z-caption-content, .z-window-header');
+
+            // A tab panel has no window caption; its tab label is the name the operator reads.
+            const tabEl = el.querySelector('.z-tab-selected .z-tab-text');
+            const tabCaption = tabEl ? (tabEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
             return {
                 index,
                 visible: true,
-                caption: captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '',
+                caption: captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : tabCaption,
                 fields: el.querySelectorAll('input[instanceName], textarea[instanceName]').length,
                 zIndex: Number(style.zIndex) || 0,
                 area: Math.round(rect.width) * Math.round(rect.height),
             };
         });
-    });
+    }, ACTIVE_ROOT_SELECTOR);
     const visible = (candidates || []).filter((entry) => entry && entry.visible);
     const chosen = pickTargetWindow(visible);
     if (chosen < 0) {
@@ -183,14 +204,25 @@ async function activeWindow(page) {
         document.querySelectorAll('[data-myappx-active]').forEach((el) => {
             el.removeAttribute('data-myappx-active');
         });
-        const target = Array.from(document.querySelectorAll('.z-window'))[payload.index];
-        if (!target) {
+        const found = Array.from(document.querySelectorAll(payload.rootSelector))[payload.index];
+        if (!found) {
             return '';
         }
+
+        // A tab panel that holds a ZK Window is a form or an info window: mark that window, not
+        // the panel, so the marker stays on the surface whose caption the operator reads.
+        const inner = found.firstElementChild;
+        const holdsWindow = inner && inner.classList.contains('z-window');
+        const target = found.classList.contains('z-tabpanel') && holdsWindow ? inner : found;
         target.setAttribute('data-myappx-active', payload.token);
         const captionEl = target.querySelector('.z-caption-content, .z-window-header');
-        return captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-    }, {index, token});
+        if (captionEl) {
+            return (captionEl.textContent || '').replace(/\s+/g, ' ').trim();
+        }
+        const own = target.querySelector('.z-tab-selected .z-tab-text');
+        const tabEl = own || target.parentElement?.querySelector('.z-tab-selected .z-tab-text');
+        return tabEl ? (tabEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    }, {index, token, rootSelector: ACTIVE_ROOT_SELECTOR});
     return {caption: marked || '', token, fields: visible[chosen].fields || 0};
 }
 
@@ -467,7 +499,13 @@ async function recordInWindow(spec) {
         if (!el || !el.closest) {
             return el;
         }
-        return el.closest('[instanceName],button,.z-button,.z-toolbarbutton') || el;
+
+        // The mark may sit on the control itself or on the ZK widget that owns it: a button wraps
+        // its label in a span, and a field may be an input inside a div that carries the
+        // instanceName. `uuid` is the last resort because every ZK widget renders one. Spelled out
+        // rather than read from CARRIER_SELECTOR: this function is serialized into the page, where
+        // the module scope does not exist.
+        return el.closest('[instanceName], button, .z-button, .z-toolbarbutton, [uuid], [name]') || el;
     };
     const factsOf = (el) => {
         const node = carrierOf(el);
@@ -877,6 +915,10 @@ async function run(params) {
     if (missing.length > 0) {
         return {ok: false, error: `MissingSlot: ${missing[0]}`, steps: []};
     }
+
+    // Stagehand substitutes %name% by exact key. The slot lookup ignores case, so a value given
+    // for `Name` is copied onto the spelling the step actually uses before the act runs.
+    const substitutions = alignVariables(actions, variables);
     const port = String(params.port || '');
     if (!port) {
         return {ok: false, error: 'cdp is not open', steps: []};
@@ -920,7 +962,7 @@ async function run(params) {
                     method: stagehandMethod(action.method),
                     selector: "xpath=//*[@data-myappx-target='1']",
                     arguments: Array.isArray(action.arguments) ? action.arguments : [],
-                }, {page, variables, timeout: PAGE_STEP_SECONDS * 1000});
+                }, {page, variables: substitutions, timeout: PAGE_STEP_SECONDS * 1000});
             } catch (error) {
                 const message = scrub(error && error.message ? error.message : error);
                 steps.push({seq, ok: false, description: action.description || '', error: message});

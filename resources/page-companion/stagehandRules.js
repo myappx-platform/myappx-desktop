@@ -75,10 +75,54 @@ function stagehandMethod(method) {
     return method === 'select' ? 'selectOptionFromDropdown' : method;
 }
 
-/** Placeholder names that the variables object does not supply. */
+/**
+ * Copy each supplied value onto the spelling a step uses.
+ * <p>
+ * The slot is looked up without regard to case, but the substitution is an exact `%name%`
+ * replacement. Without this, a value typed for `name` would leave `%Name%` in the step and the
+ * literal placeholder would be typed into the field.
+ */
+function alignVariables(actions, variables) {
+    const supplied = variables || {};
+    const keyFor = (name) => {
+        if (Object.prototype.hasOwnProperty.call(supplied, name)) {
+            return name;
+        }
+        return Object.keys(supplied).find((each) => each.toLowerCase() === name.toLowerCase());
+    };
+    const out = {};
+    for (const action of actions || []) {
+        const args = Array.isArray(action && action.arguments) ? action.arguments : [];
+        for (const argument of args) {
+            const text = String(argument);
+            SLOT.lastIndex = 0;
+            let found = SLOT.exec(text);
+            while (found) {
+                const name = found[1];
+                if (!Object.prototype.hasOwnProperty.call(out, name)) {
+                    const from = keyFor(name);
+                    if (from !== undefined) {
+                        out[name] = supplied[from];
+                    }
+                }
+                found = SLOT.exec(text);
+            }
+        }
+    }
+    return out;
+}
+
+/** Placeholder names that the variables object does not supply. Matched without regard to case. */
 function missingSlots(actions, variables) {
     const missing = [];
     const values = variables || {};
+    const lookup = (name) => {
+        if (Object.prototype.hasOwnProperty.call(values, name)) {
+            return values[name];
+        }
+        const key = Object.keys(values).find((each) => each.toLowerCase() === name.toLowerCase());
+        return key === undefined ? undefined : values[key];
+    };
     for (const action of actions || []) {
         const args = Array.isArray(action && action.arguments) ? action.arguments : [];
         for (const argument of args) {
@@ -86,7 +130,7 @@ function missingSlots(actions, variables) {
             let found = SLOT.exec(String(argument));
             while (found) {
                 const name = found[1];
-                if (values[name] == null) {
+                if (lookup(name) == null) {
                     missing.push(name);
                 }
                 found = SLOT.exec(String(argument));
@@ -139,6 +183,16 @@ const RECORDED_EVENTS = {
     dblclick: 'doubleClick',
     change: 'fill',
 };
+
+/**
+ * Attributes that make a ZK node addressable on the next open.
+ * <p>
+ * `uuid` is in the list because every ZK widget renders one. It was missing before, so a control
+ * inside a plain `<div>` had no carrier at all and fell through to needing a model observation
+ * after the stop. The recorder spells the same list out inline, since its body is serialized into
+ * the page; this copy is what the test pins.
+ */
+const CARRIER_SELECTOR = '[instanceName], button, .z-button, .z-toolbarbutton, [uuid], [name]';
 
 /**
  * Methods a recording may freeze. Hover and scroll are noise: a pointer crossing a row would
@@ -301,6 +355,7 @@ function selectorMatchesMark(selector, mark) {
     if (!name || isPositionSelector(text)) {
         return false;
     }
+
     // Quoted, so a column called Name does not match the attribute instanceName.
     return text.includes(`'${name}'`) || text.includes(`"${name}"`);
 }
@@ -485,6 +540,8 @@ module.exports = {
     isPositionSelector,
     selectorMatchesMark,
     slotNameFor,
+    alignVariables,
+    CARRIER_SELECTOR,
     isShell,
     missingSlots,
     observeStop,

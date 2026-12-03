@@ -13,6 +13,8 @@ const {
     recordedMethod,
     selectorMatchesMark,
     slotNameFor,
+    alignVariables,
+    CARRIER_SELECTOR,
     withoutFocusClicks,
     scopeSelector,
     scrub,
@@ -85,6 +87,24 @@ describe('stagehand host rules', () => {
         // Nothing with an area is visible.
         expect(pickTargetWindow([{fields: 1, area: 0}])).toBe(-1);
         expect(pickTargetWindow([])).toBe(-1);
+    });
+
+    it('names the attributes a recorded control can be found by', () => {
+        // The recorder looks up the nearest ancestor carrying one of these; `uuid` is the mark
+        // every ZK widget renders, so a control inside a plain div is still recordable.
+        expect(CARRIER_SELECTOR).toContain('[instanceName]');
+        expect(CARRIER_SELECTOR).toContain('[uuid]');
+        expect(CARRIER_SELECTOR).toContain('.z-toolbarbutton');
+    });
+
+    it('fills a slot typed in one case into a step spelled in another', () => {
+        const actions = [{arguments: ['%Name%']}];
+        expect(missingSlots(actions, {name: 'Patio'})).toEqual([]);
+        expect(alignVariables(actions, {name: 'Patio'})).toEqual({Name: 'Patio'});
+
+        // The same spelling is passed through unchanged, and nothing supplied is still missing.
+        expect(alignVariables(actions, {Name: 'Patio'})).toEqual({Name: 'Patio'});
+        expect(missingSlots(actions, {})).toEqual(['Name']);
     });
 
     it('classifies observe failures without keeping a key', () => {
@@ -195,6 +215,7 @@ describe('stagehand host rules', () => {
 
     it('honours a stop only while it still belongs to the recording that is starting', () => {
         const now = 1_000_000;
+
         // A stop pressed during attach is the case this exists for: the panel could not reach the
         // hook yet, so the flag is the only record of it.
         expect(stopRequestFresh(now - 1000, now)).toBe(true);
