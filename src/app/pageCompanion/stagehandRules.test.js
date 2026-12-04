@@ -5,6 +5,7 @@ const {
     actionProblem,
     classifyObserveError,
     controlSelector,
+    looksVolatileId,
     missingSlots,
     observeStop,
     pickTargetWindow,
@@ -156,8 +157,9 @@ describe('stagehand host rules', () => {
 
         // No slot name: the recording names the first change after its own column, so the click
         // that only focused that field is still a duplicate.
-        expect(withoutFocusClicks(events, '', {firstFillSlots: true}).map((item) => item.event))
-            .toEqual(['change', 'click']);
+        expect(withoutFocusClicks(events, '', {firstFillSlots: true}).map((item) => item.event)).
+            toEqual(['change', 'click']);
+
         // Without that option the text change is discarded, so the click is the only record.
         expect(withoutFocusClicks(events, '').map((item) => item.event)).toEqual(['click', 'change', 'click']);
 
@@ -172,6 +174,7 @@ describe('stagehand host rules', () => {
     it('matches an observed selector by the recorded column or button name', () => {
         expect(selectorMatchesMark("xpath=//*[@instanceName='Name']", 'Name')).toBe(true);
         expect(selectorMatchesMark("xpath=//button[@name='Refresh']", 'Refresh')).toBe(true);
+
         // The model's description is not the match, and a document position is not a selector.
         expect(selectorMatchesMark('xpath=/html[1]/body[1]/input[1]', 'Name')).toBe(false);
         expect(selectorMatchesMark("xpath=//*[@instanceName='Value']", 'Name')).toBe(false);
@@ -205,6 +208,166 @@ describe('stagehand host rules', () => {
         expect(stableSelector({instanceName: 'Name'})).toBe("xpath=//*[@instanceName='Name']");
         expect(stableSelector({label: 'Search'})).toBe("xpath=//*[normalize-space(.)='Search']");
         expect(stableSelector({})).toBe('');
+    });
+
+    it('never freezes a ZK element id, which changes on the next open', () => {
+        // What the toolbar of a real form reported: no instanceName, only ZK's render counter.
+        // Freezing it produced a template that looked valid and failed on the very next run.
+        expect(looksVolatileId('c03Xnj1', 'c03Xnj1')).toBe(true);
+        expect(looksVolatileId('c03X3y1', 'c03X3y1')).toBe(true);
+        expect(looksVolatileId('c03X1i1-btn', 'c03X1i1-btn')).toBe(true);
+        expect(looksVolatileId('c03X1i1-btn', 'c03X9zz9')).toBe(false);
+        expect(looksVolatileId('refresh', 'refresh')).toBe(true);
+        expect(looksVolatileId('', '')).toBe(false);
+
+        expect(controlSelector({id: 'c03Xnj1', uuid: 'c03Xnj1'})).toBe('');
+
+        // It falls through to the marks that do survive: a button name, then the visible text.
+        expect(controlSelector({id: 'c03Xnj1', uuid: 'c03Xnj1', buttonName: 'Refresh'})).toBe("xpath=//button[@name='Refresh']");
+        expect(controlSelector({id: 'c03Xnj1', uuid: 'c03Xnj1', label: '刷新'})).toBe("xpath=//*[normalize-space(.)='刷新']");
+
+        // An application-assigned id is still used: it differs from the element's uuid.
+        expect(controlSelector({id: 'refresh', uuid: 'c03Xnj1'})).toBe("xpath=//*[@id='refresh']");
+    });
+
+    it('treats an id equal to its uuid as a render counter, whatever the prefix', () => {
+        // The ZK invariant. Three prefixes have appeared in this project; a prefix list is a race
+        // the recorder always loses, because the generator is free to pick a new one.
+        for (const id of ['i60Kqg1', 'i60Kug1', 'oIdAzf1', 'c03Xnj1', 'zz9Abc', 'whatever']) {
+            expect(looksVolatileId(id, id)).toBe(true);
+            expect(controlSelector({id, uuid: id})).toBe('');
+        }
+
+        // A deliberately assigned id differs from the uuid and is kept.
+        expect(looksVolatileId('btnRefresh', 'i60Kqg1')).toBe(false);
+        expect(controlSelector({id: 'btnRefresh', uuid: 'i60Kqg1'})).toBe("xpath=//*[@id='btnRefresh']");
+
+        // The real step 10 of form-103, as it is stored today: it must now fall through to text.
+        expect(controlSelector({id: 'i60Kqg1', uuid: 'i60Kqg1', label: '刷新', buttonName: ''})).
+            toBe("xpath=//*[normalize-space(.)='刷新']");
+    });
+
+    it('treats a wrapper node of a uuid as the same render counter', () => {
+        // ZK renders one node per kind and stamps it with the widget's uuid plus a suffix. The
+        // form-103 recording froze `wYgEzd2-btn` and `wYgE7g2-chdex`: both looked stable because
+        // the id differed from the bare uuid, and neither resolves on the next open.
+        expect(looksVolatileId('wYgEzd2-btn', 'wYgEzd2')).toBe(true);
+        expect(looksVolatileId('wYgE7g2-chdex', 'wYgE7g2')).toBe(true);
+        expect(looksVolatileId('z1EKf42-btn', 'z1EKf42')).toBe(true);
+
+        // A wrapper of a counter, recorded before the uuid was available at all.
+        expect(looksVolatileId('wYgEzd2-btn')).toBe(true);
+        expect(looksVolatileId('wYgE7g2-chdex')).toBe(true);
+
+        // The step falls through to the control's own words, which do survive.
+        expect(controlSelector({id: 'wYgEzd2-btn', uuid: 'wYgEzd2', label: '展开'})).
+            toBe("xpath=//*[normalize-space(.)='展开']");
+        expect(controlSelector({id: 'wYgE7g2-chdex', uuid: 'wYgE7g2', buttonName: ''})).toBe('');
+
+        // Only the wrapper of *this* uuid is a counter. A different stem is an authored id.
+        expect(looksVolatileId('c03X1i1-btn', 'c03X9zz9')).toBe(false);
+        expect(controlSelector({id: 'c03X1i1-btn', uuid: 'c03X9zz9'})).toBe("xpath=//*[@id='c03X1i1-btn']");
+    });
+
+    it('keeps an authored id that merely ends in a digit', () => {
+        // The suffix rule must not degenerate into "looks odd, drop it": an id the application
+        // assigned is what makes a template survive a re-open, so a false positive costs a step.
+        for (const id of ['order-item', 'btnRefresh', 'refresh', 'M_Product0Name', 'item2']) {
+            expect(looksVolatileId(id)).toBe(false);
+            expect(controlSelector({id})).toBe(`xpath=//*[@id='${id}']`);
+        }
+    });
+
+    it('recognises the observed prefixes when no uuid is available', () => {
+        // The fallback for a payload without a uuid (an older host, or a control read outside the
+        // carrier walk). Case-sensitive on purpose, so a lowercase application id is not swept in.
+        for (const id of ['c03Xnj1', 'oIdAzf1', 'i60Kqg1', 'z1EKf42', 'z1EKj42']) {
+            expect(looksVolatileId(id)).toBe(true);
+        }
+        for (const id of ['refresh', 'oidabc', 'ibm', 'M_Product0Name', '']) {
+            expect(looksVolatileId(id)).toBe(false);
+        }
+    });
+
+    it('names an icon button by its title, because it has no text and no name', () => {
+        // The live form's buttons, exactly as the page renders them:
+        //   <button id="z1EKf42" class="img-btn btn-refresh z-button" title="刷新"></button>
+        // textContent is empty and there is no name attribute, so a text selector matches nothing.
+        const refresh = {
+            instanceName: '',
+            id: 'z1EKf42',
+            uuid: 'z1EKf42',
+            buttonName: '',
+            title: '刷新',
+            label: '刷新',
+        };
+        const ok = {
+            instanceName: '',
+            id: 'z1EKj42',
+            uuid: 'z1EKj42',
+            buttonName: '',
+            title: 'OK',
+            label: 'OK',
+        };
+        expect(controlSelector(refresh)).toBe("xpath=//*[@title='刷新']");
+        expect(controlSelector(ok)).toBe("xpath=//*[@title='OK']");
+
+        // Never the render counter, which is what broke the replay.
+        expect(controlSelector(refresh)).not.toContain('z1EKf42');
+
+        // A control with real text keeps using its text when it has no title.
+        expect(controlSelector({id: 'x', uuid: 'x', title: '', label: 'Save'})).
+            toBe("xpath=//*[normalize-space(.)='Save']");
+
+        // instanceName still outranks everything.
+        expect(controlSelector({instanceName: 'Name', id: 'z1EK', uuid: 'z1EK', title: '刷新', label: '刷新'})).
+            toBe("xpath=//*[@instanceName='Name']");
+
+        // A button name outranks the title.
+        expect(controlSelector({id: 'z1EK', uuid: 'z1EK', buttonName: 'btnRefresh', title: '刷新'})).
+            toBe("xpath=//button[@name='btnRefresh']");
+    });
+
+    it('collapses a click that repeats the step before it', () => {
+        const click = (label) => ({event: 'click', instanceName: '', id: '', uuid: '', buttonName: '', label});
+
+        // One Refresh recorded as two identical clicks (ZK repaint) becomes one step.
+        expect(withoutFocusClicks([click('刷新'), click('刷新'), click('OK')], '', {firstFillSlots: true})).
+            toHaveLength(2);
+
+        // Pressing the same button again after another action is a real second press.
+        expect(withoutFocusClicks([click('刷新'), click('OK'), click('刷新')], '', {firstFillSlots: true})).
+            toHaveLength(3);
+
+        // Only consecutive repeats collapse.
+        expect(withoutFocusClicks([click('刷新'), click('刷新'), click('刷新')], '', {firstFillSlots: true})).
+            toHaveLength(1);
+    });
+
+    it('knows the oId family the form and window renderers use', () => {
+        // The ids a real form recorded at 00:16: `oId` + a per-render counter. The earlier rule
+        // only knew `c03X…`, so these were frozen and every replay missed them.
+        for (const id of ['oIdAzf1', 'oIdA452', 'oIdA7t2', 'oIdA855', 'oIdA8t2']) {
+            expect(looksVolatileId(id, id)).toBe(true);
+            expect(controlSelector({id, uuid: id})).toBe('');
+        }
+
+        // The prefix is case-sensitive, so a lowercase application id is not swept in.
+        expect(looksVolatileId('oidabc')).toBe(false);
+        expect(controlSelector({id: 'oidabc'})).toBe("xpath=//*[@id='oidabc']");
+
+        // A toolbar button with no name still yields a usable selector: its visible text.
+        expect(controlSelector({id: 'oIdAzf1', uuid: 'oIdAzf1', label: '刷新'})).
+            toBe("xpath=//*[normalize-space(.)='刷新']");
+    });
+
+    it('does not fall back to uuid, which carries the same render counter', () => {
+        // ZK renders `uuid="oIdA452"` on the same element whose id is generated. Preferring it
+        // produced selectors that looked stable and could never match.
+        expect(controlSelector({uuid: 'oIdA452'})).toBe('');
+        expect(controlSelector({uuid: 'c03Xnj1'})).toBe('');
+        expect(controlSelector({uuid: 'oIdA452', label: 'Weeder_Weeder'})).
+            toBe("xpath=//*[normalize-space(.)='Weeder_Weeder']");
     });
 
     it('quotes a value that contains a quote', () => {

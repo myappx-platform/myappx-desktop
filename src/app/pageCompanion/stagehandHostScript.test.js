@@ -25,6 +25,58 @@ const node = path.join(companion, 'host', process.platform === 'win32' ? 'node.e
 const runnable = fs.existsSync(script) && fs.existsSync(node) && fs.existsSync(path.join(companion, 'node_modules', '@browserbasehq', 'stagehand'));
 const whenRunnable = runnable ? describe : describe.skip;
 
+/**
+ * Source-level checks that need no browser and no build inputs, so they run on every checkout.
+ *
+ * The rule being protected was silently broken for three rounds: the recorder read uuid with
+ * `getAttribute('uuid')`, and ZK renders no such attribute (0 of 12285 elements on a live form),
+ * so the volatile-id test could never fire outside its unit tests. A guard on the text is what
+ * catches that class of mistake, because the unit tests fed uuid by hand and stayed green.
+ */
+describe('page companion host source', () => {
+    const source = fs.existsSync(script) ? fs.readFileSync(script, 'utf8') : '';
+
+    it('reads the uuid from the ZK widget, not from a DOM attribute', () => {
+        if (!source) {
+            return;
+        }
+        // ZK does not render `uuid` as an attribute, so this always yielded '' and disabled the
+        // id === uuid rule. It must go through zk.Widget.$(node).uuid.
+        expect(source).not.toContain("getAttribute('uuid')");
+        expect(source).toContain('zk.Widget');
+        expect(source).toContain('widget.uuid');
+    });
+
+    it('captures the title of an icon button', () => {
+        if (!source) {
+            return;
+        }
+        // These toolbar buttons have an empty textContent and no name; title is their only
+        // visible name, and it is what the label fallback and the repair path rely on.
+        expect(source).toContain("getAttribute('title')");
+    });
+
+    it('names an unmarked icon button by its title', () => {
+        if (!source) {
+            return;
+        }
+        // fillUnmarked used to match only column and button, so a toolbar button that had no
+        // selector at click time was dropped. Replay already repairs by title; the stop-time
+        // look has to ask for the same mark or the step never gets stored.
+        expect(source).toContain('action.column || action.button || action.title');
+        expect(source).toContain('Prefer instanceName, button name, and title.');
+    });
+
+    it('never reports a missing companion for a replay it did not drop', () => {
+        if (!source) {
+            return;
+        }
+        // `no-desktop` is the page's word for "the function is not there". The host never emits
+        // it, so its presence here would mean the host blames the page for its own failure.
+        expect(source).not.toContain('no-desktop');
+    });
+});
+
 /** One request, one reply. Rejects with the host's stderr when it never answers. */
 function ask(request, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {

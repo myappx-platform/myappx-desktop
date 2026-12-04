@@ -308,11 +308,15 @@ async function stableObserved(page, actions, token) {
             if (!node || node.nodeType !== 1) {
                 return null;
             }
+            // The uuid comes from the ZK widget, not an attribute: ZK renders none. See the note in
+            // the recorder's factsOf; without this the volatile-id rule can never fire.
+            const widget = window.zk && zk.Widget ? zk.Widget.$(node) : null;
             return {
                 instanceName: (node.getAttribute('instanceName') || '').trim(),
                 id: (node.id || '').trim(),
-                uuid: (node.getAttribute('uuid') || '').trim(),
+                uuid: widget && widget.uuid ? String(widget.uuid) : '',
                 buttonName: (node.getAttribute('name') || '').trim(),
+                title: (node.getAttribute('title') || '').trim(),
                 label: labelOf(node),
             };
         });
@@ -510,13 +514,22 @@ async function recordInWindow(spec) {
     const factsOf = (el) => {
         const node = carrierOf(el);
         if (!node || node.nodeType !== 1) {
-            return {instanceName: '', id: '', uuid: '', buttonName: '', label: '', tag: ''};
+            return {instanceName: '', id: '', uuid: '', buttonName: '', title: '', label: '', tag: ''};
         }
+        // ZK does not render a `uuid` attribute: 0 of 12285 elements on a live form carry one.
+        // The value lives on the client-side widget, and it is what tells an auto-generated id
+        // from an author-assigned one (id === uuid means nobody assigned it). Reading the
+        // attribute always produced '', which silently disabled that rule outside the unit tests.
+        const widget = typeof window !== 'undefined' && window.zk && zk.Widget
+            ? zk.Widget.$(node) : null;
         return {
             instanceName: (node.getAttribute('instanceName') || '').trim(),
             id: (node.id || '').trim(),
-            uuid: (node.getAttribute('uuid') || '').trim(),
+            uuid: widget && widget.uuid ? String(widget.uuid) : '',
             buttonName: (node.getAttribute('name') || '').trim(),
+            // An icon button has no text at all; `title` is the only visible name it has, and it
+            // survives the next open while the id does not.
+            title: (node.getAttribute('title') || '').trim(),
             label: labelOf(node),
             tag: (node.tagName || '').toLowerCase(),
         };
@@ -715,7 +728,13 @@ async function recordStop(params) {
     }
 }
 
-/** One look at the page for steps that have a label but no stable mark. */
+/**
+ * One look at the page for steps that have a label but no stable selector.
+ * <p>
+ * The mark is the column, then the button name, then the title. An icon button has only the
+ * last of those (`刷新`, `OK`). Leaving title out dropped the step at stop time, even though
+ * the repair path can re-observe by that same title once it is stored.
+ */
 async function fillUnmarked(stagehand, page, actions, params) {
     const list = Array.isArray(actions) ? actions : [];
     const missing = list.filter((action) => !action.selector);
@@ -724,12 +743,12 @@ async function fillUnmarked(stagehand, page, actions, params) {
     }
     try {
         const observed = await stagehand.observe(
-            'List the controls that can be clicked or filled. Prefer instanceName and button name.',
+            'List the controls that can be clicked or filled. Prefer instanceName, button name, and title.',
             {page, timeout: 20000},
         );
         const found = Array.isArray(observed) ? observed : [];
         for (const action of missing) {
-            const mark = String(action.column || action.button || '').trim();
+            const mark = String(action.column || action.button || action.title || '').trim();
             const match = found.find((item) => selectorMatchesMark(item && item.selector, mark));
             if (match) {
                 action.selector = String(match.selector);
@@ -768,6 +787,12 @@ function keepRecorded(events, slot) {
         }
         if (button) {
             marks.button = button;
+        }
+        // The visible name of an icon button. It is what the repair path can re-observe when the
+        // frozen selector misses, the same way column and button are carried for replay's retry.
+        const title = String(item.title || '').trim();
+        if (title) {
+            marks.title = title;
         }
         if (method === 'fill') {
             // The first text change becomes a slot named after the column. Later changes are not

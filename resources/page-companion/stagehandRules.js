@@ -185,12 +185,14 @@ const RECORDED_EVENTS = {
 };
 
 /**
- * Attributes that make a ZK node addressable on the next open.
+ * Attributes that mark a ZK node as the control a click belongs to.
  * <p>
- * `uuid` is in the list because every ZK widget renders one. It was missing before, so a control
- * inside a plain `<div>` had no carrier at all and fell through to needing a model observation
- * after the stop. The recorder spells the same list out inline, since its body is serialized into
- * the page; this copy is what the test pins.
+ * This is about finding the right element to read facts from, not about what gets frozen as a
+ * selector. `uuid` stays in the list because every ZK widget renders one, and it is what lets a
+ * control inside a plain `<div>` be recognised at all; it is no longer used to build a selector,
+ * because ZK fills it with the same per-render counter as `id` (see {@link looksVolatileId}).
+ * The recorder spells the same list out inline, since its body is serialized into the page; this
+ * copy is what the test pins.
  */
 const CARRIER_SELECTOR = '[instanceName], button, .z-button, .z-toolbarbutton, [uuid], [name]';
 
@@ -225,18 +227,24 @@ function recordableEvent(item) {
 }
 
 /**
- * Drop a click that only placed the caret in a field.
+ * Drop a click that only placed the caret in a field, and a click that repeats the step before it.
  * <p>
  * Focusing the name box and then typing fires a click and then a change on the same control.
  * Keeping both made that one field into two steps. The click stays when the change will not be
  * saved (no slot name, or the slot was already used), because then the click is the only record
  * of the control.
+ * <p>
+ * The second rule is about a control pressed more than once: ZK fires a click for the press and the
+ * page may repaint the button underneath it, so one Refresh could arrive as two identical clicks
+ * and become two steps. A step is dropped only when it matches the previous <em>kept</em> step in
+ * both method and target — the same button pressed again after some other action is a real second
+ * press and is kept.
  *
  * @param {Array<object>} events raw page events
  * @param {string} slot slot name for the first text change, or '' when clicks are all that is kept
  * @param {{firstFillSlots?: boolean}} [options] {@code firstFillSlots} when the first change will
  *        become a slot named after its own column, so the pairing holds with no name supplied
- * @returns {Array<object>} the events, without those focus clicks
+ * @returns {Array<object>} the events, without those focus clicks and repeated steps
  */
 function withoutFocusClicks(events, slot, options) {
     const list = Array.isArray(events) ? events : [];
@@ -244,6 +252,10 @@ function withoutFocusClicks(events, slot, options) {
     const templates = Boolean(slotName) || Boolean(options && options.firstFillSlots);
     let slotUsed = false;
     const drop = new Set();
+
+    // The previous step that survived, for the repeat rule. A fill is never a repeat target:
+    // editing the same field twice is legitimate, and the second edit is a fresh value.
+    let last = null;
     for (let i = 0; i < list.length; i += 1) {
         const current = recordableEvent(list[i]);
         if (!current) {
@@ -257,12 +269,18 @@ function withoutFocusClicks(events, slot, options) {
                     break;
                 }
             }
-            if (next && next.method === 'fill' && next.selector === current.selector
-                    && templates && !slotUsed) {
+            if (next && next.method === 'fill' && next.selector === current.selector &&
+                    templates && !slotUsed) {
                 drop.add(i);
                 continue;
             }
         }
+        if (last && current.method === 'click' && last.method === 'click' &&
+                current.selector === last.selector) {
+            drop.add(i);
+            continue;
+        }
+        last = current;
         if (current.method === 'fill' && templates && !slotUsed) {
             slotUsed = true;
         }
@@ -271,13 +289,80 @@ function withoutFocusClicks(events, slot, options) {
 }
 
 /**
+ * The suffixes ZK appends to a widget's uuid when it has to render more than one node for it.
+ * <p>
+ * A button renders as `<button id="{uuid}-btn">`, a column heading as `{uuid}-chdex`, a container
+ * as `{uuid}-cave`, and so on. The stem is the widget's uuid; the suffix only says which node of
+ * that widget this is. Neither half changes meaning between opens — both are render counters.
+ */
+const ZK_WRAPPER_SUFFIX = '(?:-chdex|-cave|-real|-img|-txt|-dex|-btn|-a|-c)';
+
+/** The render counters this project has seen, for a payload that carries no uuid. */
+const ZK_COUNTER_STEM = '(?:c[0-9a-z]{2,}X[0-9a-z]+|oId[0-9A-Za-z]+|i[0-9][0-9A-Za-z]+|z[0-9][0-9A-Za-z]+)';
+
+/** Escape a value for a regular expression body. */
+function escapeRegExp(value) {
+    return String(value == null ? '' : value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Whether an element id is generated per render and must not be frozen into a template.
+ * <p>
+ * ZK gives every component without an author-assigned id a uuid from a per-desktop counter, and it
+ * renders that same value as the element's `id`. So the reliable test is not a list of prefixes —
+ * four have already appeared in this project (`c03Xnj1`, `oIdAzf1`, `i60Kqg1`, `z1EKf42`) — but the
+ * ZK invariant: **when the rendered id is the rendered uuid, no one assigned that id**.
+ * <p>
+ * It is not only the bare uuid. ZK renders a wrapper per node kind, so the id is the uuid plus one
+ * or more suffix parts ({@link ZK_WRAPPER_SUFFIX}) — the form's Expand button is `wYgEzd2-btn` and
+ * the grid's column heading is `wYgE7g2-chdex`. Comparing only for equality said "someone assigned
+ * this" and froze both, and every replay of that template then missed. With the uuid in hand the
+ * whole family is recognisable, whatever the generator picked as the stem.
+ * <p>
+ * The prefix patterns are kept only as a fallback for a payload that carries no uuid (an older
+ * host, or a control read outside the carrier walk). There the stem has to end in a digit: every
+ * counter this project has seen does, and requiring it keeps an authored id such as `refresh-btn`
+ * out of the rule.
+ *
+ * @param {string} id   the element's id attribute
+ * @param {string} uuid the element's uuid, or '' when the caller has none
+ * @returns {boolean} true when the id is a render counter and cannot be replayed
+ */
+function looksVolatileId(id, uuid) {
+    const text = String(id || '').trim();
+    if (!text) {
+        return false;
+    }
+    const mark = String(uuid || '').trim();
+    if (mark) {
+        // The bare uuid and every wrapper node derived from it: `{uuid}`, `{uuid}-btn`, …
+        return new RegExp(`^${escapeRegExp(mark)}(?:${ZK_WRAPPER_SUFFIX}){0,3}$`).test(text);
+    }
+
+    // A known counter, with or without the wrapper parts ZK adds on top of it.
+    if (new RegExp(`^${ZK_COUNTER_STEM}(?:${ZK_WRAPPER_SUFFIX})*$`).test(text)) {
+        return true;
+    }
+
+    // A stem this rule has not seen: still a render counter when it ends in a digit and carries a
+    // wrapper part. `wYgEzd2-btn` and `wYgE7g2-chdex` are the two ids that broke form-103 while
+    // their prefix was unknown, and a prefix list is a race the generator always wins.
+    return new RegExp(`^[A-Za-z][A-Za-z0-9]{3,}[0-9](?:${ZK_WRAPPER_SUFFIX})+$`).test(text);
+}
+
+/**
  * A selector built from what the control is, not from where it sits.
  * <p>
  * The published template this replaces carried `/html[1]/body[1]/div[1]/…/input[1]`. That path
  * is only true for the exact frame it was observed in: the next open, one extra message on the
  * dashboard, and the replay fails with "selector not found". Recording therefore prefers the
- * ZK instance name, then an id, then a stable attribute, and only falls back to a path among
- * siblings of the same tag.
+ * ZK instance name, then a configured id, then a button name, then the control's title (an icon
+ * button has no text at all), and only then the visible label.
+ * <p>
+ * The `uuid` attribute is not used to build a selector: ZK fills it with the same render counter
+ * as `id` (`oIdA452`), so freezing it produced selectors that were guaranteed to miss while
+ * looking perfectly stable. It is used the other way instead — see {@link looksVolatileId}, which
+ * compares the two to recognise an id nobody assigned.
  *
  * @returns {string} an xpath the replay already understands, or '' when nothing stable exists
  */
@@ -288,16 +373,21 @@ function controlSelector(spec) {
         return `xpath=//*[@instanceName=${xpathLiteral(instanceName)}]`;
     }
     const id = String(field.id || '').trim();
-    if (id) {
+    if (id && !looksVolatileId(id, field.uuid)) {
         return `xpath=//*[@id=${xpathLiteral(id)}]`;
-    }
-    const uuid = String(field.uuid || '').trim();
-    if (uuid) {
-        return `xpath=//*[@uuid=${xpathLiteral(uuid)}]`;
     }
     const buttonName = String(field.buttonName || '').trim();
     if (buttonName) {
         return `xpath=//button[@name=${xpathLiteral(buttonName)}]`;
+    }
+
+    // An icon button carries no text at all: the live form's Refresh is
+    // `<button id="z1EKf42" class="img-btn btn-refresh z-button" title="刷新"></button>` with an
+    // empty textContent. Its `title` is the visible name an operator reads, and unlike the id it
+    // is the same on the next open. Tried before the text label, which would match nothing here.
+    const title = String(field.title || '').trim();
+    if (title) {
+        return `xpath=//*[@title=${xpathLiteral(title)}]`;
     }
     const label = String(field.label || '').trim();
     if (label) {
@@ -341,12 +431,12 @@ function isPositionSelector(selector) {
 /**
  * Whether an observed selector names the recorded control.
  * <p>
- * The model's description rarely equals the label the page showed, so the match is the column or
- * button name carried inside the selector. A path that only names a document position is refused
- * even when that name happens to appear in it.
+ * The model's description rarely equals the label the page showed, so the match is the column,
+ * button name, or title carried inside the selector. A path that only names a document position
+ * is refused even when that name happens to appear in it.
  *
  * @param {string} selector the selector the observation returned
- * @param {string} mark     the recorded instanceName or button name
+ * @param {string} mark     the recorded instanceName, button name, or title
  * @returns {boolean} true when this selector may be kept for that step
  */
 function selectorMatchesMark(selector, mark) {
@@ -377,7 +467,7 @@ function slotNameFor(slot, column) {
         return supplied;
     }
     const fromColumn = String(column || '').replace(/[^A-Za-z0-9_]/g, '');
-    if (/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(fromColumn)) {
+    if ((/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(fromColumn)) {
         return fromColumn;
     }
     return 'value';
@@ -538,6 +628,7 @@ module.exports = {
     classifyObserveError,
     controlSelector,
     isPositionSelector,
+    looksVolatileId,
     selectorMatchesMark,
     slotNameFor,
     alignVariables,
