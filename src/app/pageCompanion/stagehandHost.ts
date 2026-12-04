@@ -24,6 +24,18 @@ function messageOf(error: unknown, fallback: string): string {
     return scrub(error instanceof Error ? error.message : fallback);
 }
 
+/**
+ * Methods that must not wait behind the call in front of them.
+ * <p>
+ * A recording keeps one call open for its whole lifetime: the page function is parked inside a
+ * single `evaluate` until the deadline, the action cap, or the stop hook. Queueing the stop on the
+ * same chain meant it was written to the host only after the recording had already ended, so the
+ * user's press did nothing and the panel showed "recording" until the deadline. The host answers a
+ * stop out of band on purpose (a raw CDP socket, not a second session), so it belongs out of band
+ * here too.
+ */
+const OUT_OF_BAND = new Set(['stagehand.record.stop']);
+
 export class StagehandHost {
     private child: ChildProcessWithoutNullStreams | undefined;
     private buffer = Buffer.alloc(0);
@@ -32,6 +44,11 @@ export class StagehandHost {
     private tail: Promise<void> = Promise.resolve();
 
     call = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+        // Replies are matched by their own JSON-RPC id and the host dispatches each line without
+        // waiting for the previous one, so an out-of-band call cannot resolve the wrong waiter.
+        if (OUT_OF_BAND.has(method)) {
+            return this.callOnce(method, params);
+        }
         const next = this.tail.then(() => this.callOnce(method, params), () => this.callOnce(method, params));
         this.tail = next.then(() => undefined, () => undefined);
         return next;

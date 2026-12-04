@@ -19,7 +19,7 @@ jest.mock('app/pageCompanion/mcpLaunch', () => ({
 }));
 
 type FakeChild = EventEmitter & {
-    stdin: EventEmitter & {writable: boolean; write: (chunk: string) => void};
+    stdin: EventEmitter & {writable: boolean; write: jest.Mock};
     stdout: EventEmitter;
     stderr: EventEmitter;
     killed: boolean;
@@ -95,6 +95,32 @@ describe('stagehand host client', () => {
         const result = await pending;
         expect(result.ok).toBe(false);
         expect(result.error).toBe('bad key sk-***');
+        host.stop();
+    });
+
+    it('sends a stop while a recording call is still pending', async () => {
+        // The recording call only answers when the page recording ends, which is exactly the
+        // state a stop is pressed in. Queueing it behind that call made the press a no-op and the
+        // panel kept showing "recording" until the deadline.
+        const child = fakeChild();
+        mockSpawn.mockReturnValue(child);
+        const {default: host} = require('app/pageCompanion/stagehandHost');
+
+        const recording = host.call('stagehand.record', {port: '9222'}) as Promise<{ok: boolean}>;
+        await nextTick();
+        const stop = host.call('stagehand.record.stop', {port: '9222'}) as Promise<{ok: boolean; stopped: boolean}>;
+        await nextTick();
+
+        const written = child.stdin.write.mock.calls.map(([line]) => JSON.parse(String(line)));
+        const stopLine = written.find((message) => message.method === 'stagehand.record.stop');
+        expect(stopLine).toBeDefined();
+        expect(written.filter((message) => message.method === 'stagehand.record')).toHaveLength(1);
+
+        // Each reply resolves its own waiter, in either order.
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({jsonrpc: '2.0', id: stopLine.id, result: {ok: true, stopped: true}})}\n`));
+        await expect(stop).resolves.toEqual({ok: true, stopped: true});
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({jsonrpc: '2.0', id: 1, result: {ok: true, actions: []}})}\n`));
+        await expect(recording).resolves.toEqual({ok: true, actions: []});
         host.stop();
     });
 });
