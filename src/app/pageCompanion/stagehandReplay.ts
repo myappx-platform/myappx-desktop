@@ -11,6 +11,14 @@ type FrozenAction = {
     selector?: string;
     arguments?: string[];
     seq?: number;
+    /**
+     * Marks carried next to the selector for the repair path, not executed: the column
+     * (instanceName), the button name, and an icon button's visible title. Kept in this type so a
+     * reader of the replay body does not think they may be dropped on the way in.
+     */
+    column?: string;
+    button?: string;
+    title?: string;
 };
 
 type PageReport = {
