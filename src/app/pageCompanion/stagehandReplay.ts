@@ -51,9 +51,19 @@ function preferredUrl(): string {
     }
 }
 
+/**
+ * One host reply, as a page report.
+ * <p>
+ * A reply that is not an object is not "a step failed" — nothing was attempted. Saying so would
+ * send the operator to re-record a template whose steps never ran, so the wording is about the
+ * call, and the host's own text is kept when it sent one.
+ */
 function asReport(value: unknown): PageReport {
-    if (!value || typeof value !== 'object') {
-        return {ok: false, error: 'step failed'};
+    if (value === null || value === undefined) {
+        return {ok: false, error: 'the desktop companion did not answer'};
+    }
+    if (typeof value !== 'object') {
+        return {ok: false, error: `the desktop companion sent an unreadable reply: ${String(value).slice(0, 200)}`};
     }
     return value as PageReport;
 }
