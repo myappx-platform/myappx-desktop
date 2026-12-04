@@ -41,6 +41,24 @@ function scrub(text) {
 }
 
 /**
+ * Longest value a frozen step may carry for each field.
+ * <p>
+ * The same numbers as {@code Validator.ts#frozenActionSchema}. That schema is strict and rejects a
+ * whole replay when one field is longer, so a control whose instance name is unusually long would
+ * make every run of the template fail at the IPC boundary — with the operator told the desktop app
+ * refused the request, which names neither the field nor the step. Truncating here keeps a record
+ * that replays; the full value is not needed, because these are matches, not payloads.
+ */
+const MARK_LIMITS = {description: 500, column: 120, button: 120, title: 120};
+
+/** Cut a frozen-step string to what the IPC schema accepts. */
+function clipMark(value, name) {
+    const text = String(value || '').trim();
+    const limit = MARK_LIMITS[name] || 120;
+    return text.length <= limit ? text : text.slice(0, limit);
+}
+
+/**
  * The focused /webui page when its URL was passed in, otherwise the first webui page.
  * Shell pages are never chosen.
  */
@@ -626,6 +644,7 @@ module.exports = {
     PAGE_STEP_SECONDS,
     actionProblem,
     classifyObserveError,
+    clipMark,
     controlSelector,
     isPositionSelector,
     looksVolatileId,

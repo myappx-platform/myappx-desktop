@@ -6,6 +6,7 @@ import {createInterface} from 'readline';
 import {
     actionProblem,
     classifyObserveError,
+    clipMark,
     controlSelector,
     isPositionSelector,
     selectorMatchesMark,
@@ -775,12 +776,12 @@ function keepRecorded(events, slot) {
             continue;
         }
         const selector = controlSelector(item);
-        const description = String(item.label || item.instanceName || item.buttonName || '').trim();
+        const description = clipMark(item.label || item.instanceName || item.buttonName || '', 'description');
         if (!description) {
             continue;
         }
-        const column = String(item.instanceName || '').trim();
-        const button = String(item.buttonName || '').trim();
+        const column = clipMark(item.instanceName || '', 'column');
+        const button = clipMark(item.buttonName || '', 'button');
         const marks = {};
         if (column) {
             marks.column = column;
@@ -790,7 +791,7 @@ function keepRecorded(events, slot) {
         }
         // The visible name of an icon button. It is what the repair path can re-observe when the
         // frozen selector misses, the same way column and button are carried for replay's retry.
-        const title = String(item.title || '').trim();
+        const title = clipMark(item.title || '', 'title');
         if (title) {
             marks.title = title;
         }

@@ -4,6 +4,7 @@
 const {
     actionProblem,
     classifyObserveError,
+    clipMark,
     controlSelector,
     looksVolatileId,
     missingSlots,
@@ -267,6 +268,26 @@ describe('stagehand host rules', () => {
         // Only the wrapper of *this* uuid is a counter. A different stem is an authored id.
         expect(looksVolatileId('c03X1i1-btn', 'c03X9zz9')).toBe(false);
         expect(controlSelector({id: 'c03X1i1-btn', uuid: 'c03X9zz9'})).toBe("xpath=//*[@id='c03X1i1-btn']");
+    });
+
+    it('cuts a recorded mark to what the IPC schema accepts', () => {
+        // The schema is strict: one over-long field rejects the whole replay, and the operator is
+        // told the desktop app refused the request. A form whose instance name is unusually long
+        // must still produce a template that runs.
+        expect(clipMark('x'.repeat(200), 'column')).toHaveLength(120);
+        expect(clipMark('x'.repeat(200), 'button')).toHaveLength(120);
+        expect(clipMark('x'.repeat(200), 'title')).toHaveLength(120);
+        expect(clipMark('x'.repeat(600), 'description')).toHaveLength(500);
+
+        // A short value is kept as it was, trimmed.
+        expect(clipMark('  refresh  ', 'title')).toBe('refresh');
+
+        // An unknown field falls back to the tightest limit rather than passing the value through.
+        expect(clipMark('x'.repeat(200), 'unknown')).toHaveLength(120);
+
+        // A missing value is empty, not the string "undefined".
+        expect(clipMark(undefined, 'column')).toBe('');
+        expect(clipMark(null, 'column')).toBe('');
     });
 
     it('keeps an authored id that merely ends in a digit', () => {

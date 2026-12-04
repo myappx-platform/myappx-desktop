@@ -449,6 +449,31 @@ describe('common/Validator', () => {
             }).error).toBeDefined();
         });
 
+        /**
+         * The recorder truncates each mark to these numbers before it sends them
+         * ({@code stagehandRules.js#MARK_LIMITS}). If a limit is lowered here, the recorder has to
+         * be lowered with it, or an over-long control name rejects the whole replay and the
+         * operator is told the desktop app refused the request.
+         */
+        it('rejects a mark one character past what the recorder truncates to', () => {
+            const at = (length, extra) => ({
+                actions: [{
+                    description: 'x'.repeat(length),
+                    method: 'click',
+                    selector: "xpath=//*[@id='refresh']",
+                    arguments: [],
+                    ...extra,
+                }],
+            });
+
+            expect(Validator.pageReplaySchema.validate(at(500, {})).error).toBeUndefined();
+            expect(Validator.pageReplaySchema.validate(at(501, {})).error).toBeDefined();
+            expect(Validator.pageReplaySchema.validate(at(1, {column: 'x'.repeat(120)})).error).toBeUndefined();
+            expect(Validator.pageReplaySchema.validate(at(1, {column: 'x'.repeat(121)})).error).toBeDefined();
+            expect(Validator.pageReplaySchema.validate(at(1, {title: 'x'.repeat(120)})).error).toBeUndefined();
+            expect(Validator.pageReplaySchema.validate(at(1, {title: 'x'.repeat(121)})).error).toBeDefined();
+        });
+
         it('accepts the exact steps stored for form-103', () => {
             const body = {
                 actions: [
