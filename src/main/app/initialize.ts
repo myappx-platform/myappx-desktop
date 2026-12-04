@@ -335,7 +335,7 @@ function initializeInterCommunicationEventListeners() {
         [pageRecordSchema],
     ));
     ipcMain.handle(PAGE_REPLAY, ipcValidate(
-        (_event: IpcMainInvokeEvent, body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number}>; variables?: Record<string, string>}) =>
+        (_event: IpcMainInvokeEvent, body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number; column?: string; button?: string; title?: string}>; variables?: Record<string, string>}) =>
             replayFrozen(body),
         [pageReplaySchema],
     ));

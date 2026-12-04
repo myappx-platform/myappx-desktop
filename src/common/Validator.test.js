@@ -342,6 +342,26 @@ describe('common/Validator', () => {
             expect(handler).toHaveBeenCalledWith(event, 'anything', 1n);
         });
 
+        /**
+         * A refusal has to be distinguishable from a companion that is not there.
+         *
+         * It used to answer `undefined`, and the page turned that into `no-desktop` — the same
+         * code it uses for a missing function. So a replay the main process dropped showed up as
+         * "open this page in the desktop app", sending the operator to re-record a template that
+         * was never even attempted.
+         */
+        it('answers a refusal with a named code instead of undefined', () => {
+            const handler = jest.fn();
+            const wrapped = Validator.ipcValidate(handler, [Joi.string().required()]);
+
+            const reply = wrapped(event, 5);
+
+            expect(handler).not.toHaveBeenCalled();
+            expect(reply).toMatchObject({ok: false, error: Validator.IPC_REJECTED});
+            expect(typeof reply.detail).toBe('string');
+            expect(reply.detail.length).toBeGreaterThan(0);
+        });
+
         it('accepts empty strings when schema uses .allow("")', () => {
             const handler = jest.fn().mockReturnValue('ok');
             const wrapped = Validator.ipcValidate(handler, [Joi.string().allow('').required()]);
@@ -365,6 +385,81 @@ describe('common/Validator', () => {
 
             expect(wrapped(event, 'Title', 'Body', '', '', '', false, '')).toBe('ok');
             expect(handler).toHaveBeenCalledWith(event, 'Title', 'Body', '', '', '', false, '');
+        });
+    });
+
+    describe('pageReplaySchema', () => {
+        /**
+         * The recorder carries the control's own marks next to the selector, so the repair path can
+         * re-observe a control whose frozen selector missed. `title` is the only mark an icon button
+         * has: it renders `<button title="刷新">` with no name and no text.
+         *
+         * These were absent from the schema, and Joi rejects unknown keys, so every template that
+         * touched an icon button was dropped at the IPC boundary. The page then reported the
+         * dropped call as `no-desktop`, and the operator was sent to re-record a working template.
+         */
+        const step = (extra) => ({
+            description: '刷新',
+            method: 'click',
+            selector: "xpath=//*[@title='刷新']",
+            arguments: [],
+            seq: 10,
+            ...extra,
+        });
+
+        it('accepts the marks the recorder writes', () => {
+            const body = {
+                actions: [
+                    step({title: '刷新'}),
+                    step({column: 'M_Product0Name'}),
+                    step({button: 'btnRefresh'}),
+                ],
+            };
+
+            expect(Validator.pageReplaySchema.validate(body).error).toBeUndefined();
+        });
+
+        it('still rejects a key the replay does not know', () => {
+            // Accepting the recorder's own marks must not turn the schema into "anything goes".
+            const body = {actions: [step({evil: 'x'})]};
+
+            expect(Validator.pageReplaySchema.validate(body).error).toBeDefined();
+        });
+
+        it('accepts every key keepRecorded can put on one replay step', () => {
+            // The next mark the recorder writes has to be named here. Joi rejects unknown keys,
+            // and a new key used to fail the whole replay at the IPC boundary.
+            const body = {
+                actions: [{
+                    description: '刷新',
+                    method: 'click',
+                    selector: "xpath=//*[@title='刷新']",
+                    arguments: [],
+                    seq: 10,
+                    column: 'M_Product0Name',
+                    button: 'btnRefresh',
+                    title: '刷新',
+                }],
+                variables: {},
+            };
+
+            expect(Validator.pageReplaySchema.validate(body).error).toBeUndefined();
+            expect(Validator.pageReplaySchema.validate({
+                actions: [{...body.actions[0], needsMark: true}],
+            }).error).toBeDefined();
+        });
+
+        it('accepts the exact steps stored for form-103', () => {
+            const body = {
+                actions: [
+                    {description: 'OK', method: 'click', selector: "xpath=//*[@title='OK']", arguments: [], title: 'OK', seq: 10},
+                    {description: 'Default HQ Locator', method: 'click', selector: "xpath=//*[normalize-space(.)='Default HQ Locator']", arguments: [], seq: 20},
+                    {description: '刷新', method: 'click', selector: "xpath=//*[@title='刷新']", arguments: [], title: '刷新', seq: 30},
+                ],
+                variables: {},
+            };
+
+            expect(Validator.pageReplaySchema.validate(body).error).toBeUndefined();
         });
     });
 

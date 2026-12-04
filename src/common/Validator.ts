@@ -371,16 +371,37 @@ function validateAgainstSchema<T>(data: T, schema: Joi.ObjectSchema<T> | Joi.Arr
     return value as T;
 }
 
+/**
+ * The error code `ipcValidate` replies with when it refuses a call.
+ * <p>
+ * A refusal used to return {@code undefined}, which the page could not tell apart from "the
+ * companion is not installed": the injected script reports a missing function and an empty reply
+ * with the same {@code no-desktop} code. Naming the refusal lets the panel say what actually
+ * happened, and keeps {@code no-desktop} meaning only what it says.
+ */
+export const IPC_REJECTED = 'desktop-rejected';
+
+/** What a refused IPC call answers with. Same shape every page-companion reply uses. */
+export type IpcRejection = {
+    ok: false;
+    error: typeof IPC_REJECTED;
+    detail: string;
+};
+
 export function ipcValidate<E, A extends unknown[], R>(
     handler: (event: E, ...args: A) => R,
     schemas: Joi.Schema[],
-): (event: E, ...args: A) => R {
+): (event: E, ...args: A) => R | IpcRejection {
     return (event: E, ...args: A) => {
         for (let i = 0; i < schemas.length; i++) {
             const {error} = schemas[i].validate(args[i]);
             if (error) {
                 log.error(`IPC validation failed at argument ${i}: ${error.message}`);
-                return undefined as R;
+
+                // The handler is not called, but the caller has to be able to tell this apart
+                // from a companion that is not there. An `ipcMain.on` caller ignores the value,
+                // so answering is safe for both registration styles.
+                return {ok: false, error: IPC_REJECTED, detail: error.message};
             }
         }
         return handler(event, ...args);
@@ -463,6 +484,16 @@ const pageSetTextSchema = Joi.object({
 
 export const pageActSchema = Joi.alternatives().try(pageSetTextSchema, pageLabelActSchema, pageRefActSchema);
 
+/**
+ * One frozen step, as the recorder writes it and replay reads it.
+ * <p>
+ * {@code column}, {@code button} and {@code title} are the marks the recorder carries alongside the
+ * selector (`stagehand-host.mjs#keepRecorded` writes them as `marks`). They are not executed: the
+ * repair path re-observes by them when the frozen selector misses, so an icon button — which has no
+ * name and no text, only a `title` — can be found again. They were missing here, and Joi rejects
+ * unknown keys, so every recorded template that touched an icon button was dropped at the IPC
+ * boundary and the page reported it as a missing desktop companion.
+ */
 const frozenActionSchema = Joi.object({
     description: Joi.string().allow('').max(500).required(),
     method: Joi.string().valid(
@@ -471,6 +502,9 @@ const frozenActionSchema = Joi.object({
     selector: Joi.string().min(1).max(2000).required(),
     arguments: Joi.array().items(Joi.string().max(4000)).max(8).required(),
     seq: Joi.number().integer().min(1).max(10000),
+    column: Joi.string().trim().max(120).optional(),
+    button: Joi.string().trim().max(120).optional(),
+    title: Joi.string().trim().max(120).optional(),
 });
 
 export const pageReplaySchema = Joi.object({
