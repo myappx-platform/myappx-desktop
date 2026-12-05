@@ -75,6 +75,20 @@ describe('page companion host source', () => {
         // it, so its presence here would mean the host blames the page for its own failure.
         expect(source).not.toContain('no-desktop');
     });
+
+    it('reads the receipt through the rules that skip filters, not by text length', () => {
+        if (!source) {
+            return;
+        }
+
+        // The old extract searched the whole window for `.z-grid .z-row` and kept text under 180
+        // characters, which reported the filter labels and the calendar popup of a date field as
+        // result rows and dropped the data. The rule now lives in a tested function.
+        expect(source).toContain('receiptRows(');
+        expect(source).toContain('receiptTitle(');
+        expect(source).not.toContain('text.length < 180');
+        expect(source).toContain('waitForGridSettled(');
+    });
 });
 
 /** One request, one reply. Rejects with the host's stderr when it never answers. */

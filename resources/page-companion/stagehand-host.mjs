@@ -21,6 +21,8 @@ import {
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
+    receiptRows,
+    receiptTitle,
     recordedMethod,
     scopeSelector,
     withoutFocusClicks,
@@ -341,24 +343,96 @@ async function stableObserved(page, actions, token) {
     return {actions: rewritten, outside};
 }
 
+/**
+ * Read the table under the marked window, once the page has finished repainting.
+ *
+ * Clicking a ZK button answers immediately but the grid is redrawn later, from the server's push.
+ * Reading straight after the act therefore saw either the old rows or a half-rendered table, and
+ * the run looked slow because the card was still waiting on an extract that had already finished.
+ * A short settle wait costs less than teaching every caller to poll.
+ *
+ * @param page  the browser page
+ * @param token this round's marker
+ * @returns {Promise<{title: string, text: string, settled: boolean}>}
+ */
 async function readReceipt(page, token) {
     const selector = receiptSelector(token);
     if (!selector) {
-        return {title: '', text: ''};
+        return {title: '', text: '', settled: false};
     }
-    return page.evaluate((sel) => {
+    const settled = await waitForGridSettled(page, selector);
+    const facts = await page.evaluate((sel) => {
         const active = document.querySelector(sel);
         if (!active) {
-            return {title: '', text: ''};
+            return null;
         }
         const captionEl = active.querySelector('.z-caption-content, .z-window-header');
-        const title = captionEl ? (captionEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-        const rows = Array.from(active.querySelectorAll('.z-listbox .z-listitem, .z-grid .z-row'))
-            .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
-            .filter((text) => text.length > 0 && text.length < 180)
-            .slice(0, 20);
-        return {title, text: rows.join('\n')};
+        const ownTab = active.querySelector('.z-tab-selected .z-tab-text');
+        const tabEl = ownTab || (active.parentElement
+            ? active.parentElement.querySelector('.z-tab-selected .z-tab-text') : null);
+        // Raw facts only: which rows carry editors, and what each cell says. The rules that decide
+        // what counts as a data row live in receiptRows, where they can be tested without a DOM.
+        const grids = Array.from(active.querySelectorAll('.z-listbox, .z-grid')).map((grid) => ({
+            rows: Array.from(grid.querySelectorAll('.z-listitem, .z-row')).map((row) => ({
+                hasEditor: !!row.querySelector('input, select, textarea'),
+                cells: Array.from(row.querySelectorAll('.z-cell, td')).map((cell) => cell.textContent || ''),
+            })),
+        }));
+        return {
+            caption: captionEl ? captionEl.textContent || '' : '',
+            tab: tabEl ? tabEl.textContent || '' : '',
+            grids,
+        };
     }, selector);
+    if (!facts) {
+        return {title: '', text: '', settled};
+    }
+    return {
+        title: receiptTitle(facts),
+        text: receiptRows(facts.grids).join('\n'),
+        settled,
+    };
+}
+
+/**
+ * Wait until the marked window's grid stops changing, or a short budget runs out.
+ *
+ * ZK renders one `z-listitem` per data row. Counting them twice a few hundred milliseconds apart
+ * distinguishes "the push has arrived" from "the table is still being swapped", which is what the
+ * receipt used to capture. A page with no grid at all settles at once; a grid that never stops
+ * changing is returned as it is, and the caller says the extract was not confirmed.
+ *
+ * @returns {Promise<boolean>} true when the row count was stable, false when the budget ran out
+ */
+async function waitForGridSettled(page, selector) {
+    const deadline = Date.now() + GRID_SETTLE_MS;
+    let previous = -1;
+    while (Date.now() < deadline) {
+        let count;
+        try {
+            count = await page.evaluate((sel) => {
+                const active = document.querySelector(sel);
+                if (!active) {
+                    return -1;
+                }
+                return active.querySelectorAll('.z-listitem').length;
+            }, selector);
+        } catch {
+            return false;
+        }
+        if (count <= 0) {
+            // No grid on this surface: nothing to wait for.
+            return true;
+        }
+        if (count === previous) {
+            return true;
+        }
+        previous = count;
+        await new Promise((resolve) => {
+            setTimeout(resolve, GRID_SETTLE_POLL_MS);
+        });
+    }
+    return false;
 }
 
 function frozenOf(action) {
@@ -1003,7 +1077,16 @@ async function run(params) {
         }
         try {
             const receipt = await readReceipt(page, windowInfo.token);
-            return {ok: true, steps, title: receipt.title || '', text: receipt.text || ''};
+            return {
+                ok: true,
+                steps,
+                title: receipt.title || '',
+                text: receipt.text || '',
+                // The grid was still changing when the budget ran out: the rows below are what the
+                // page showed at that moment, not a settled table. Worth saying, because the caller
+                // otherwise cannot tell this from a complete read.
+                ...(receipt.settled ? {} : {extractError: 'the table was still updating when the result was read'}),
+            };
         } catch (error) {
             return {
                 ok: true,

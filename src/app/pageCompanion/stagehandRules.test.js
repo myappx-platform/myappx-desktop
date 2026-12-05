@@ -12,6 +12,8 @@ const {
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
+    receiptRows,
+    receiptTitle,
     recordedMethod,
     selectorMatchesMark,
     slotNameFor,
@@ -288,6 +290,56 @@ describe('stagehand host rules', () => {
         // A missing value is empty, not the string "undefined".
         expect(clipMark(undefined, 'column')).toBe('');
         expect(clipMark(null, 'column')).toBe('');
+    });
+
+    it('reads the data rows of a form, not its filters or its calendar', () => {
+        // The live form-103 window, as the extract saw it. The filter panel is a grid of editors
+        // and the date field had its popup open; both used to be reported as result rows.
+        const grids = [
+            {
+                rows: [
+                    {hasEditor: true, cells: ['', 'Location', 'Material', 'End Date']},
+                    {hasEditor: true, cells: ['', '', '', 'December 2026']},
+                ],
+            },
+            {
+                rows: [
+                    {hasEditor: false, cells: ['HQ', 'Default HQ Locator', '2004-08-13', 'Oak_Oak Tree', 'Inventory Out -']},
+                    {hasEditor: false, cells: ['HQ', 'Default Store', '2003-12-30', 'Azalea Bush', 'Customer Delivery']},
+                ],
+            },
+        ];
+
+        expect(receiptRows(grids)).toEqual([
+            'HQ | Default HQ Locator | 2004-08-13 | Oak_Oak Tree | Inventory Out -',
+            'HQ | Default Store | 2003-12-30 | Azalea Bush | Customer Delivery',
+        ]);
+    });
+
+    it('keeps a long data row instead of dropping it', () => {
+        // The old rule kept only text under 180 characters, which discarded the real rows and left
+        // the short filter labels behind. A row of five wide cells is well past that and is data.
+        const wide = Array.from({length: 5}, () => 'x'.repeat(80));
+        const rows = receiptRows([{rows: [{hasEditor: false, cells: wide}]}]);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toContain('x'.repeat(80));
+    });
+
+    it('caps the receipt at the row limit and skips empty cells', () => {
+        const many = Array.from({length: 30}, (unused, i) => ({hasEditor: false, cells: ['HQ', String(i)]}));
+        expect(receiptRows([{rows: many}])).toHaveLength(20);
+        expect(receiptRows([{rows: [{hasEditor: false, cells: ['', '  ', 'HQ']}]}])).toEqual(['HQ']);
+        expect(receiptRows([])).toEqual([]);
+        expect(receiptRows(null)).toEqual([]);
+    });
+
+    it('titles the receipt with the tab label when there is no window caption', () => {
+        // A tab panel renders no caption, and the operator reads the tab name; activeWindow marks
+        // the surface by the same rule, so the receipt has to agree with it.
+        expect(receiptTitle({caption: 'Material Transactions', tab: 'Inbound'})).toBe('Material Transactions');
+        expect(receiptTitle({caption: '  ', tab: 'Inbound'})).toBe('Inbound');
+        expect(receiptTitle({})).toBe('');
+        expect(receiptTitle(null)).toBe('');
     });
 
     it('keeps an authored id that merely ends in a digit', () => {

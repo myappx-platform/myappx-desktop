@@ -27,6 +27,17 @@ const PAGE_MAX_ACTIONS = 20;
 const PAGE_STEP_SECONDS = 20;
 const PAGE_OBSERVE_SECONDS = 120;
 
+/**
+ * How long the receipt waits for the grid to stop changing after the last act.
+ *
+ * A ZK button returns before the server pushes the redrawn table, so the rows are still the old
+ * ones — or a half-swapped mix — when the extract runs. This is a ceiling, not a delay: a surface
+ * with no grid returns at once, and a stable one stops polling on the second look.
+ */
+const GRID_SETTLE_MS = 4000;
+/** How often the settle check counts rows. Two equal counts mean the push has landed. */
+const GRID_SETTLE_POLL_MS = 250;
+
 function isShell(url) {
     const lower = (url || '').toLowerCase();
     return !lower ||
@@ -589,6 +600,70 @@ function receiptSelector(token) {
     return `[data-myappx-active="${safe}"]`;
 }
 
+/**
+ * The receipt rows to show under "the page ran to the end".
+ *
+ * The first version searched the whole marked window for `.z-grid .z-row` and kept whatever text
+ * was shorter than 180 characters. On a form that has a filter area, that matched the filter rows
+ * and the popup calendar of a date field, and dropped the data rows for being too long — so a
+ * successful replay reported "Location Material End Date December 2026 Monday Tuesday …" instead
+ * of the grid.
+ *
+ * The rules, in the order they are applied:
+ *
+ * - Only inside a listbox or grid that has at least one `z-listitem`: that is the element ZK
+ *   renders per data row. A filter panel is a grid of editors and has none.
+ * - A row that contains an `input`, `select` or `textarea` is a filter row, not data.
+ * - A calendar popup is not a grid at all; excluding rows without `z-listitem` already drops it.
+ * - Each cell is trimmed on its own, and a row is kept even when it is long. Dropping long rows
+ *   was what removed the real data in the first place.
+ *
+ * @param {Array<{rows?: Array<{cells?: string[], hasEditor?: boolean}>}>} grids grids found in the window
+ * @param {number} [limit] most rows to keep, default 20
+ * @returns {string[]} one line per data row, cells separated by a middle dot
+ */
+function receiptRows(grids, limit = 20) {
+    const list = Array.isArray(grids) ? grids : [];
+    const keep = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 20;
+    const rows = [];
+    for (const grid of list) {
+        const cellsOf = Array.isArray(grid && grid.rows) ? grid.rows : [];
+        for (const row of cellsOf) {
+            if (!row || row.hasEditor) {
+                continue;
+            }
+            const cells = (Array.isArray(row.cells) ? row.cells : [])
+                .map((cell) => String(cell == null ? '' : cell).replace(/\s+/g, ' ').trim())
+                .filter((cell) => cell.length > 0);
+            if (cells.length === 0) {
+                continue;
+            }
+            rows.push(cells.join(' | '));
+            if (rows.length >= keep) {
+                return rows;
+            }
+        }
+    }
+    return rows;
+}
+
+/**
+ * The caption to show above the rows, falling back to the selected tab's label.
+ *
+ * A tab panel has no window caption, and the operator reads the tab name, so the receipt uses the
+ * same rule {@code activeWindow} uses when it marks the surface.
+ *
+ * @param {{caption?: string, tab?: string}} facts what the page reported for the marked root
+ * @returns {string} the caption, the tab label, or ''
+ */
+function receiptTitle(facts) {
+    const caption = String((facts && facts.caption) || '').replace(/\s+/g, ' ').trim();
+    if (caption) {
+        return caption;
+    }
+    return String((facts && facts.tab) || '').replace(/\s+/g, ' ').trim();
+}
+
 function classifyObserveError(error, configured) {
     if (!configured) {
         return 'capture model is not configured';
@@ -639,6 +714,8 @@ function classifyObserveError(error, configured) {
 // eslint-disable-next-line import/no-commonjs
 module.exports = {
     METHODS,
+    GRID_SETTLE_MS,
+    GRID_SETTLE_POLL_MS,
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
@@ -658,6 +735,8 @@ module.exports = {
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
+    receiptRows,
+    receiptTitle,
     recordedMethod,
     withoutFocusClicks,
     scopeSelector,
