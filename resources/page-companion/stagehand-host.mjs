@@ -56,6 +56,15 @@ const MODEL_NAME = 'openai/deepseek-flash';
 let recordingInFlight = false;
 
 /**
+ * The close of a run's CDP session, once that run has already answered.
+ * <p>
+ * A replay is finished when its receipt is read, but detaching is several round trips with nothing
+ * left to read. The close is started in the run's `finally` and awaited here, so the next run starts
+ * from a released session without the finished card paying for the teardown.
+ */
+let pendingClose = Promise.resolve();
+
+/**
  * The server gives up on the model call after 120s. The client must not abort first, or every
  * failure reads as a local timeout and the server's own sentence (key rejected, rate limited,
  * HTTP 500) never reaches the user.
@@ -152,6 +161,84 @@ function pageUrl(page) {
     } catch {
         return '';
     }
+}
+
+/** Whether this page is the ZK webui a replay may act in. */
+function isWebuiPage(page) {
+    const url = pageUrl(page);
+    return Boolean(url) && url.includes('/webui') && !isShell(url);
+}
+
+/**
+ * How long a replay may reuse the CDP session it left attached.
+ *
+ * Short on purpose: the session outlives the run only long enough for a second press on the same
+ * chip, which is what a retry or a "run it again" click looks like. Anything longer holds a
+ * connection to a page the operator has moved away from.
+ */
+const REPLAY_SESSION_IDLE_MS = 5 * 60 * 1000;
+
+/** The session the last run left attached, so the next one does not pay for `init()`. */
+let replaySession = null;
+
+/**
+ * Whether a cached replay session can act again.
+ * <p>
+ * Stagehand's Page has `url()` and `close()`, not Playwright's `isClosed()`.
+ * Calling that missing method threw on the second run and failed it before the first click. A
+ * page Stagehand has closed is simply absent from `context.pages()`. Any throw here means
+ * the cache is stale: the caller drops it and opens a fresh session, so a failed check never
+ * fails the run.
+ *
+ * @param {object|null} cached the session the previous run left attached
+ * @param {string} port the browser this run is attaching to
+ * @returns {boolean}
+ */
+function replaySessionReusable(cached, port) {
+    try {
+        if (!cached || cached.port !== port || !cached.stagehand || !cached.page) {
+            return false;
+        }
+        if (Date.now() - cached.at > REPLAY_SESSION_IDLE_MS) {
+            return false;
+        }
+        const open = cached.stagehand.context.pages();
+        if (!Array.isArray(open) || !open.includes(cached.page)) {
+            return false;
+        }
+        return isWebuiPage(cached.page);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Take the CDP session a replay should act in, reusing the previous one when it is still good.
+ * <p>
+ * `openSession` runs `browserSocket` plus `stagehand.init()`, several round trips that the card
+ * shows as "reading the result" before the first click even starts. A run that already has a
+ * session on the same browser and the same page has nothing to set up.
+ * <p>
+ * Only a run that finished cleanly leaves its session behind: any failure closes it, so a template
+ * that broke the page cannot poison the next run. The check here is not a repair — a stale session
+ * is dropped and a fresh one opened, never silently retried.
+ *
+ * @returns {Promise<{port: string, stagehand: object, page: object, at: number}>}
+ */
+async function acquireReplaySession(port, preferredUrl) {
+    const cached = replaySession;
+    replaySession = null;
+    if (replaySessionReusable(cached, port)) {
+        return cached;
+    }
+    // The cache was taken out above. Closing it and attaching again without waiting leaves two
+    // CDP clients on the same browser: the old socket is still detaching while init() attaches.
+    if (cached && cached.stagehand) {
+        closeInBackground(cached.stagehand);
+        await pendingClose;
+    }
+    const stagehand = await openSession(port, false);
+    return {port, stagehand, page: choosePage(stagehand, preferredUrl), at: Date.now()};
 }
 
 function choosePage(stagehand, preferredUrl) {
@@ -488,8 +575,15 @@ async function sampleGrid(page, selector) {
     const sample = await page.evaluate((args) => {
         const visible = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
         const active = document.querySelector(args.root);
+        // What the ZK client says about its own request queue. `zAu.processing()` is true from the
+        // moment a client event is queued until its response has been applied, so it is the page's
+        // own answer to "are the rows on screen final", available before `zk.procDelay` (900ms)
+        // paints a mask. `undefined` on a page that is not ZK: the settle rule then falls back to
+        // its timed floor rather than trusting silence.
+        const zkBusy = typeof zAu !== 'undefined' && zAu && typeof zAu.processing === 'function'
+            ? Boolean(zAu.processing()) : undefined;
         if (!active) {
-            return {grids: 0, signature: '', mask: false};
+            return {grids: 0, signature: '', mask: false, zkBusy};
         }
         // Mirrors isDataRow in stagehandSettle.js: a listbox row is data even when it carries a
         // checkbox, a grid row with a text editor is a filter row. The page cannot import, so the
@@ -517,6 +611,7 @@ async function sampleGrid(page, selector) {
             grids: grids.length,
             signature: `${rows.length}\n${first}\n${last}`,
             mask: Array.from(document.querySelectorAll(args.mask)).some(visible),
+            zkBusy,
         };
     }, {
         root: selector,
@@ -533,9 +628,9 @@ async function sampleGrid(page, selector) {
  *
  * Two equal row counts are not a settle: the old rows are still there until the server push lands,
  * and a search that returns the same number of rows used to be reported as the new result. The
- * decision itself lives in {@link gridSettleDecision}: a busy mask holds the wait, a signature
- * that changed and then held still ends it, and a table that never changed has to hold still for
- * longer than ZK's busy delay. A surface with no grid ends the wait at once.
+ * decision itself lives in {@link gridSettleDecision}. The page's own `zAu.processing()` is what
+ * ends it fastest: a click that returns the same rows is done as soon as the client has applied the
+ * response, instead of holding for the timed floor that exists only for pages without that flag.
  *
  * @returns {Promise<boolean>} true when the grid settled, false when the budget ran out
  */
@@ -1174,10 +1269,19 @@ async function run(params) {
     }
     let stagehand;
     let page;
+    let session = null;
+    // Whether this run may hand its session to the next one. Only a run that finished with what
+    // the card reports as a success leaves it attached: a failed one may have left the page in a
+    // half-applied state, and reusing it would start the next replay from there.
+    let keepSession = false;
     const steps = [];
     try {
-        stagehand = await openSession(port, false);
-        page = choosePage(stagehand, params.preferredUrl);
+        // The previous run's session may still be closing: it was released off the reply path, so
+        // this is where the wait belongs rather than in that run's card.
+        await pendingClose;
+        session = await acquireReplaySession(port, params.preferredUrl);
+        stagehand = session.stagehand;
+        page = session.page;
         if (!page) {
             return {ok: false, error: 'the webui page was not found', steps};
         }
@@ -1238,6 +1342,8 @@ async function run(params) {
             // from "reading the result", which is the phase the settle wait added.
             reportProgress({phase: 'reading', total: actions.length});
             const receipt = await readReceipt(page, windowInfo.token);
+            // The session is worth keeping: the steps all applied and the page was just read back.
+            keepSession = true;
             return {
                 ok: true,
                 steps,
@@ -1289,31 +1395,79 @@ async function run(params) {
                 // The page may already be gone with the session.
             }
         }
-        if (stagehand) {
-            try {
-                await stagehand.close();
-            } catch {
-                // close must leave the Electron window up
-            }
+        if (session && keepSession) {
+            // The next press on this chip acts in the same page, so its session is handed over
+            // rather than torn down and opened again.
+            session.at = Date.now();
+            replaySession = session;
+        } else {
+            // Not awaited. The receipt is finished once the page has been cleaned up, and tearing
+            // the CDP session down is several round trips with nothing left to read: waiting for it
+            // here held the card on "reading the result" after the result already existed. The
+            // reply is written first and the close is awaited by dispatch, so the next run still
+            // starts from a released session.
+            closeInBackground(stagehand);
         }
     }
+}
+
+/**
+ * Detach from the browser without making the caller wait for it.
+ * <p>
+ * Replay attaches once and closes once; the close is what frees the CDP connection, so it must not
+ * be dropped, only moved off the reply path. {@link #pendingClose} is what the next run waits on.
+ *
+ * @param {object|null} stagehand the session this run opened, or null when it never opened
+ */
+function closeInBackground(stagehand) {
+    if (!stagehand) {
+        return;
+    }
+    pendingClose = Promise.resolve()
+        .then(() => stagehand.close())
+        .catch(() => undefined);
+}
+
+/**
+ * Let go of the session a replay left attached, before a call that needs the browser to itself.
+ * <p>
+ * A recording registers listeners on the page and keeps one `evaluate` parked for its whole
+ * lifetime; an observation drives the same page with a model. Sharing the connection with a
+ * cached replay session would make those two interleave on one CDP client, so the cache is
+ * dropped first and the close is awaited.
+ */
+async function releaseReplaySession() {
+    const cached = replaySession;
+    replaySession = null;
+    if (cached && cached.stagehand) {
+        closeInBackground(cached.stagehand);
+    }
+    await pendingClose;
 }
 
 async function dispatch(method, params) {
     const body = params || {};
     if (method === 'stagehand.observe') {
+        await releaseReplaySession();
         return observe(body);
     }
     if (method === 'stagehand.run') {
         return run(body);
     }
     if (method === 'stagehand.record') {
+        await releaseReplaySession();
         return record(body);
     }
     if (method === 'stagehand.record.stop') {
         return recordStop(body);
     }
     if (method === 'stagehand.close') {
+        // Drop the session a replay left attached, so a close asked for at shutdown really closes.
+        if (replaySession && replaySession.stagehand) {
+            closeInBackground(replaySession.stagehand);
+            replaySession = null;
+        }
+        await pendingClose;
         return {ok: true};
     }
     throw new Error('unknown method');
@@ -1337,6 +1491,10 @@ input.on('line', (line) => {
     dispatch(message.method, message.params)
         .then((result) => {
             process.stdout.write(`${JSON.stringify({jsonrpc: '2.0', id: message.id, result})}\n`);
+            // The reply is out; only now may the previous session finish closing. A close that
+            // failed or is still running must not turn a finished run into an error, so this only
+            // waits, and never reports.
+            return pendingClose;
         })
         .catch((error) => {
             process.stdout.write(`${JSON.stringify({

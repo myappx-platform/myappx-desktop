@@ -58,15 +58,32 @@ const GRID_SETTLE_MS = 4000;
 const GRID_SETTLE_POLL_MS = 250;
 
 /**
- * How long the grid has to hold still before an unchanged table counts as settled.
+ * How long the grid has to hold still before an unchanged table counts as settled, when the page
+ * cannot say whether a request is in flight.
  *
  * A busy mask is not reliable on its own: `zk.procDelay` defaults to 900ms, so the mask for a
  * click appears long after the request started, and a check that trusts "no mask" a quarter of a
  * second after the click reads the old table as the result. Waiting longer than that delay, with
  * the signature unchanged, is what makes "the rows are the same" mean "the server answered with
  * the same rows" rather than "the server has not answered yet".
+ *
+ * This floor is only used when {@link #GRID_SETTLE_IDLE_MS} cannot apply, i.e. on a page that is
+ * not ZK or a client old enough not to expose `zAu.processing()`.
  */
 const GRID_SETTLE_QUIET_MS = 1200;
+
+/**
+ * How long the grid has to hold still when the page itself says no request is in flight.
+ *
+ * `zAu.processing()` is true from the moment a client event is queued until its response has been
+ * applied, so "not processing" is the server's own answer that the rows on screen are final. That
+ * removes the guess the 1200ms floor existed to cover: a refresh that returns the same rows used
+ * to sit there for 1.2s, on the one-click card, with nothing left to wait for.
+ *
+ * One poll interval, not zero: the look that reads the rows and the look that reads the idle flag
+ * are the same frame, so this is the confirmation that the frame did not change under it.
+ */
+const GRID_SETTLE_IDLE_MS = 250;
 
 /**
  * Whether a row is data the receipt should show, as opposed to a filter row.
@@ -89,20 +106,26 @@ function isDataRow(row, listbox) {
  * Whether the samples taken since the last click show a grid that has finished redrawing.
  *
  * Each sample carries the time it was taken, the signature of the data rows, the number of
- * visible grids and whether a busy mask was up. The decision is by elapsed time, not by counting
- * looks: two quick looks at an unchanged table are still the old table.
+ * visible grids, whether a busy mask was up, and what the ZK client said about its request queue
+ * (`zkBusy`: true while a request is in flight, false once its response has been applied,
+ * undefined on a page that does not expose `zAu.processing()`).
+ *
+ * The decision is by elapsed time, not by counting looks: two quick looks at an unchanged table
+ * are still the old table.
  *
  * Settled when:
  *
  * - the frame has no visible listbox or grid
- * - the signature changed from the first frame and then held still for one more look, with no mask
- * - the signature never changed but the table has held still for {@link GRID_SETTLE_QUIET_MS}
+ * - the signature changed from the first frame and then held still for one more look, with nothing
+ *   in flight
+ * - the signature never changed but the table has held still for {@link #GRID_SETTLE_IDLE_MS} while
+ *   the page said no request was in flight, or for {@link #GRID_SETTLE_QUIET_MS} when it could not
  *
- * A mask keeps the wait going: while one is up the rows on screen are the old ones, even if they
- * have been the same for a while.
+ * A mask or a queued request keeps the wait going: while either is up the rows on screen are the
+ * old ones, even if they have been the same for a while.
  *
- * @param {Array<{at?: number, grids?: number, signature?: string, mask?: boolean}>} samples
- *        looks so far, oldest first
+ * @param {Array<{at?: number, grids?: number, signature?: string, mask?: boolean,
+ *                zkBusy?: boolean}>} samples looks so far, oldest first
  * @returns {'settled'|'pending'}
  */
 function gridSettleDecision(samples) {
@@ -120,9 +143,10 @@ function gridSettleDecision(samples) {
     let quietSince = Number(first.at) || 0;
 
     // Whether the server has answered since the last time the rows were known to be the old ones.
-    // A change proves it, and so does a mask clearing: the mask is drawn while the request runs.
+    // A change proves it, and so does the page going idle: both mean the rows on screen are the
+    // answer rather than a frame the request has not replaced yet.
     let redrawn = false;
-    let wasMasked = Boolean(first.mask);
+    let wasBusy = isBusy(first);
     for (let i = 1; i < list.length; i += 1) {
         const now = list[i];
         if (!now) {
@@ -130,19 +154,25 @@ function gridSettleDecision(samples) {
         }
         const at = Number(now.at) || quietSince;
         const signature = String(now.signature || '');
-        if (now.mask) {
-            // The rows behind a mask are the old ones, whatever they look like. Nothing seen so
-            // far proves the server answered, so the redraw flag and the quiet clock restart.
+        if (isBusy(now)) {
+            // The rows behind a mask, or while a request is queued, are the old ones whatever they
+            // look like. Nothing seen so far proves the server answered, so the redraw flag and the
+            // quiet clock restart.
             previous = signature;
             redrawn = false;
             quietSince = at;
-            wasMasked = true;
+            wasBusy = true;
             continue;
         }
-        if (wasMasked) {
-            // The request finished. The rows under the mask are the answer, even when they are the
-            // same rows a filter that matched nothing happened to leave on screen.
-            wasMasked = false;
+        if (wasBusy) {
+            // The request finished. The rows under it are the answer, even when they are the same
+            // rows a filter that matched nothing happened to leave on screen. When the page itself
+            // says nothing is in flight, that answer is final and the wait ends here rather than
+            // spending another poll to confirm it.
+            wasBusy = false;
+            if (now.zkBusy === false) {
+                return 'settled';
+            }
             redrawn = true;
             quietSince = at;
             previous = signature;
@@ -158,11 +188,30 @@ function gridSettleDecision(samples) {
         if (redrawn) {
             return 'settled';
         }
-        if (at - quietSince >= GRID_SETTLE_QUIET_MS) {
+        if (at - quietSince >= quietFloor(now)) {
             return 'settled';
         }
     }
     return 'pending';
+}
+
+/** Whether this frame still has work in flight: a mask, or a request the client has not applied. */
+function isBusy(sample) {
+    if (!sample) {
+        return false;
+    }
+    return Boolean(sample.mask) || sample.zkBusy === true;
+}
+
+/**
+ * How long an unchanged table must hold still, for this frame.
+ *
+ * The page's own idle flag is the only thing that can shorten this: `zAu.processing() === false`
+ * means the server has answered and the DOM is final, so there is nothing left to cover. Without
+ * that flag the longer floor stands, because `zk.procDelay` hides the mask for the first 900ms.
+ */
+function quietFloor(sample) {
+    return sample && sample.zkBusy === false ? GRID_SETTLE_IDLE_MS : GRID_SETTLE_QUIET_MS;
 }
 
 // ESLint wants ESM, but the ESM host imports this by name, which Node supports for a `.js` file
@@ -172,6 +221,7 @@ module.exports = {
     GRID_SETTLE_MS,
     GRID_SETTLE_POLL_MS,
     GRID_SETTLE_QUIET_MS,
+    GRID_SETTLE_IDLE_MS,
     RECEIPT_BUSY_SELECTOR,
     RECEIPT_GRID_SELECTOR,
     RECEIPT_ROW_SELECTOR,

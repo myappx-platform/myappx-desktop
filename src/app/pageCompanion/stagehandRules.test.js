@@ -473,6 +473,53 @@ describe('stagehand host rules', () => {
         expect(gridSettleDecision([same, {...same, at: 1250}])).toBe('settled');
     });
 
+    it('settles as soon as the client says its request queue is empty', () => {
+        // A refresh that returns the same rows is the case the timed floor was for: without a
+        // signal from the page there is nothing to distinguish "the server answered with these
+        // rows" from "the server has not answered". `zAu.processing()` is that signal, so the wait
+        // ends after one confirming poll instead of holding for 1.2s.
+        const busy = {at: 0, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false, zkBusy: true};
+        const idle = {at: 250, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false, zkBusy: false};
+
+        // Still queued: nothing to read yet, however still the table looks.
+        expect(gridSettleDecision([busy])).toBe('pending');
+        expect(gridSettleDecision([busy, {...busy, at: 250}])).toBe('pending');
+
+        // The response has been applied. The rows on screen are the answer.
+        expect(gridSettleDecision([busy, idle])).toBe('settled');
+    });
+
+    it('still settles without a confirming poll when the same frame answers', () => {
+        // The first sample can already be idle (a click whose response beat the first look).
+        const idle = {at: 0, grids: 1, signature: '8\nHQ | Oak', mask: false, zkBusy: false};
+        expect(gridSettleDecision([idle, {...idle, at: 250}])).toBe('settled');
+        expect(gridSettleDecision([idle])).toBe('pending');
+    });
+
+    it('keeps the long floor when the page cannot report its queue', () => {
+        // An older companion, or a page that is not ZK: `zkBusy` is undefined, so silence must not
+        // be read as idle. The 1200ms floor covers `zk.procDelay` and stays in force.
+        const same = {at: 0, grids: 1, signature: '8\nHQ | Oak', mask: false};
+        expect(gridSettleDecision([same, {...same, at: 250}])).toBe('pending');
+        expect(gridSettleDecision([same, {...same, at: 1000}])).toBe('pending');
+        expect(gridSettleDecision([same, {...same, at: 1200}])).toBe('settled');
+    });
+
+    it('treats a queued request like a mask', () => {
+        // `zkBusy` true is as good as a mask: the rows behind it are the previous result even when
+        // they changed under it, because the push that will replace them has not landed.
+        const before = {at: 0, grids: 1, signature: '8\nHQ | Oak', mask: false, zkBusy: false};
+        expect(gridSettleDecision([
+            before,
+            {at: 250, grids: 1, signature: '2\nHQ | Chair', mask: false, zkBusy: true},
+        ])).toBe('pending');
+        expect(gridSettleDecision([
+            before,
+            {at: 250, grids: 1, signature: '2\nHQ | Chair', mask: false, zkBusy: true},
+            {at: 500, grids: 1, signature: '2\nHQ | Chair', mask: false, zkBusy: false},
+        ])).toBe('settled');
+    });
+
     it('settles at once when the surface has no visible grid', () => {
         expect(gridSettleDecision([{at: 0, grids: 0, signature: '', mask: false}])).toBe('settled');
         expect(gridSettleDecision([])).toBe('pending');

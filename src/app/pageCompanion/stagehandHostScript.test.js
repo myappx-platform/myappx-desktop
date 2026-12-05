@@ -249,6 +249,36 @@ describe('page companion host source', () => {
         expect(missing).toEqual([]);
     });
 
+    it('reuses a replay session only while its page is still listed', () => {
+        if (!source) {
+            return;
+        }
+
+        // Stagehand's Page has no isClosed(). Calling it on the cached session threw on the second
+        // run and failed the template before the first click. A page that has been closed is absent
+        // from context.pages(), and a throw from that check has to drop the cache, not fail the run.
+        expect(source).not.toContain('.isClosed(');
+        const start = source.indexOf('function replaySessionReusable');
+        const end = source.indexOf('async function acquireReplaySession');
+        expect(start).toBeGreaterThan(-1);
+        expect(end).toBeGreaterThan(start);
+        const body = source.slice(start, end);
+        expect(body).toContain('context.pages()');
+        expect(body).toContain('catch');
+        expect(source).toContain('replaySessionReusable(cached, port)');
+        // A rejected cache is closed before the next attach. Starting init() while that socket is
+        // still detaching puts two CDP clients on the browser.
+        const acquireStart = source.indexOf('async function acquireReplaySession');
+        const acquireEnd = source.indexOf('function choosePage');
+        const acquire = source.slice(acquireStart, acquireEnd);
+        const closeAt = acquire.indexOf('closeInBackground(cached.stagehand)');
+        const waitAt = acquire.indexOf('await pendingClose');
+        const openAt = acquire.indexOf('await openSession');
+        expect(closeAt).toBeGreaterThan(-1);
+        expect(waitAt).toBeGreaterThan(closeAt);
+        expect(openAt).toBeGreaterThan(waitAt);
+    });
+
     it('imports only the receipt helpers it calls', () => {
         if (!source) {
             return;
@@ -267,10 +297,18 @@ describe('page companion host source', () => {
             .split(',')
             .map((name) => name.replace(/\/\/.*$/gm, '').trim())
             .filter(Boolean);
-        const body = source
-            .replace(/\/\*[\s\S]*?\*\//g, '')
-            .replace(/\/\/.*$/gm, '')
-            .replace(source.slice(importStart, importEnd + "} from './stagehandRules.js'".length), '');
+        // The import block is removed from the original text, before comments are stripped: doing
+        // it the other way round applied an offset taken from `source` to a shorter string, which
+        // silently cut an unrelated slice (and once swallowed the only use of a real import).
+        //
+        // The block-comment pattern skips a `/*` that is part of a `//*[` xpath literal. Without
+        // that guard it started a comment inside `"xpath=//*[@data-myappx-target='1']"` and ran
+        // until the next `*/`, which deleted the lines that follow it.
+        const withoutImports = source.replace(
+            source.slice(importStart, importEnd + "} from './stagehandRules.js'".length), '');
+        const body = withoutImports
+            .replace(/(?<!\/)\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/.*$/gm, '');
         const unused = imported.filter((name) => !new RegExp(`\\b${name}\\b`).test(body));
         expect(unused).toEqual([]);
     });
