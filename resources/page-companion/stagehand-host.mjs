@@ -8,6 +8,8 @@ import {
     classifyObserveError,
     clipMark,
     controlSelector,
+    GRID_SETTLE_MS,
+    GRID_SETTLE_POLL_MS,
     isPositionSelector,
     selectorMatchesMark,
     slotNameFor,

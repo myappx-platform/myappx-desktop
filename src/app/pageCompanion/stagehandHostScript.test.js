@@ -100,6 +100,26 @@ describe('page companion host source', () => {
         expect(source).toContain("method: 'stagehand.progress'");
         expect(source).toContain('reportProgress(');
     });
+
+    it('imports every settle constant it uses', () => {
+        if (!source) {
+            return;
+        }
+
+        // stagehand-host.mjs is not type-checked: `GRID_SETTLE_MS` was referenced after the rule
+        // moved into stagehandRules.js and the import was never added. The module still parsed and
+        // every source-level test passed; it only failed when a real replay reached readReceipt.
+        // A name used at module scope but not imported is a ReferenceError only at call time.
+        const imported = new Set(
+            (source.match(/import\s*\{([\s\S]*?)\}\s*from\s*'\.\/stagehandRules\.js'/)?.[1] || '')
+                .split(',')
+                .map((name) => name.trim())
+                .filter(Boolean),
+        );
+        for (const name of ['GRID_SETTLE_MS', 'GRID_SETTLE_POLL_MS', 'receiptRows', 'receiptTitle']) {
+            expect(imported.has(name)).toBe(true);
+        }
+    });
 });
 
 /** One request, one reply. Rejects with the host's stderr when it never answers. */
