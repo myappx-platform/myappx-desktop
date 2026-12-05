@@ -123,4 +123,40 @@ describe('stagehand host client', () => {
         await expect(recording).resolves.toEqual({ok: true, actions: []});
         host.stop();
     });
+
+    it('receives step progress without waiting for the replay to finish', async () => {
+        // Progress arrives while the run is still outstanding. A notification has no id, so a
+        // client that ignores the method has to look exactly like before: the reply still lands.
+        const child = fakeChild();
+        mockSpawn.mockReturnValue(child);
+        const {default: host} = require('app/pageCompanion/stagehandHost');
+
+        const seen: unknown[] = [];
+        const detach = host.onProgress((params: unknown) => seen.push(params));
+
+        const running = host.call('stagehand.run', {port: '9222', actions: [{description: 'Refresh'}]}) as Promise<{ok: boolean}>;
+        await nextTick();
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'stagehand.progress',
+            params: {seq: 10, index: 1, total: 2, description: 'Refresh'},
+        })}\n`));
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'stagehand.progress',
+            params: {phase: 'reading', total: 2},
+        })}\n`));
+
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({jsonrpc: '2.0', id: 1, result: {ok: true, steps: []}})}\n`));
+        await expect(running).resolves.toEqual({ok: true, steps: []});
+
+        // Both events arrived: a phase change is not swallowed by the step throttle.
+        expect(seen).toEqual([
+            {seq: 10, index: 1, total: 2, description: 'Refresh'},
+            {phase: 'reading', total: 2},
+        ]);
+
+        detach();
+        host.stop();
+    });
 });

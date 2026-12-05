@@ -71,19 +71,30 @@ function asReport(value: unknown): PageReport {
 /**
  * One attach replays every frozen action and returns the window caption and grid rows.
  * The main process does not load Stagehand, and a replay never calls a model.
+ *
+ * @param body      the frozen actions and the slot values
+ * @param onProgress called between steps; the subscription is removed when the run ends, so a
+ *                   caller does not have to remember to detach it
  */
-export async function replayFrozen(body: ReplayBody): Promise<PageReport> {
+export async function replayFrozen(body: ReplayBody, onProgress?: (params: unknown) => void): Promise<PageReport> {
     const port = readCdpPort();
     if (!port) {
         return {ok: false, error: 'cdp is not open'};
     }
-    const result = await stagehandHost.call('stagehand.run', {
-        actions: body.actions || [],
-        variables: body.variables || {},
-        port,
-        preferredUrl: preferredUrl(),
-    });
-    return asReport(result);
+    const detach = onProgress ? stagehandHost.onProgress(onProgress) : () => undefined;
+    try {
+        const result = await stagehandHost.call('stagehand.run', {
+            actions: body.actions || [],
+            variables: body.variables || {},
+            port,
+            preferredUrl: preferredUrl(),
+        });
+        return asReport(result);
+    } finally {
+        // The next run must not inherit this one's listener: the page that started it may already
+        // be gone, and its callback would touch a detached card.
+        detach();
+    }
 }
 
 /**

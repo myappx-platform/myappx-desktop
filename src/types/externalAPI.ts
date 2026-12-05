@@ -30,4 +30,18 @@ export interface ExternalAPI {
     createListener(event: 'message-from-parent', listener: (channel: string, ...args: unknown[]) => void): () => void;
     createListener(event: 'message-from-popout', listener: (id: string, channel: string, ...args: unknown[]) => void): () => void;
     createListener(event: 'popout-closed', listener: (id: string) => void): () => void;
+
+    /**
+     * Progress of a page-template replay that is still running.
+     * <p>
+     * A notification rather than a reply: the run itself answers on `page-replay`, and this is the
+     * "step 2 of 5" that arrives while it is going.
+     */
+    createListener(event: 'page-progress', listener: (progress: {
+        seq?: number;
+        index?: number;
+        total?: number;
+        description?: string;
+        phase?: string;
+    }) => void): () => void;
 }

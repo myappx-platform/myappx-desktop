@@ -62,6 +62,7 @@ import {
     PAGE_OBSERVE,
     PAGE_RECORD,
     PAGE_REPLAY,
+    PAGE_PROGRESS,
     PAGE_SNAPSHOT,
 } from 'common/communication';
 
@@ -82,6 +83,11 @@ const desktopAPI: DesktopAPI & {
     pageAssist: (action: {op: string; instanceName?: string; label?: string; tabName?: string}) => Promise<unknown>;
     pageRecord: (action: {op: string; id?: string}) => Promise<unknown>;
     pageReplay: (body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number; column?: string; button?: string; title?: string}>; variables?: Record<string, string>}) => Promise<unknown>;
+    /**
+     * Progress of a replay that is still running: `{seq, index, total, description}` per step, and
+     * `{phase:'reading'}` once the clicks are done. A notification, so there is no reply to send.
+     */
+    onPageProgress: (listener: (progress: unknown) => void) => () => void;
     pageObserve: (body: {instruction: string; endpoint: string; token: string}) => Promise<unknown>;
     pageCaptureSteps: (body: {durationMs?: number; slot?: string; endpoint?: string; token?: string}) => Promise<unknown>;
     pageCaptureStop: () => Promise<unknown>;
@@ -176,6 +182,7 @@ const desktopAPI: DesktopAPI & {
     pageAssist: (action) => ipcRenderer.invoke(PAGE_ASSIST, action),
     pageRecord: (action) => ipcRenderer.invoke(PAGE_RECORD, action),
     pageReplay: (body) => ipcRenderer.invoke(PAGE_REPLAY, body),
+    onPageProgress: (listener) => createListener(PAGE_PROGRESS, listener),
     pageObserve: (body) => ipcRenderer.invoke(PAGE_OBSERVE, body),
     pageCaptureSteps: (body) => ipcRenderer.invoke(PAGE_CAPTURE_STEPS, body),
     pageCaptureStop: () => ipcRenderer.invoke(PAGE_CAPTURE_STOP),

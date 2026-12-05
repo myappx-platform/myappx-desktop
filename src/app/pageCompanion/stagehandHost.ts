@@ -24,6 +24,9 @@ function messageOf(error: unknown, fallback: string): string {
     return scrub(error instanceof Error ? error.message : fallback);
 }
 
+/** How often a step notification may reach the renderer. */
+const PROGRESS_THROTTLE_MS = 200;
+
 /**
  * Methods that must not wait behind the call in front of them.
  * <p>
@@ -42,6 +45,48 @@ export class StagehandHost {
     private nextId = 1;
     private pending = new Map<number, Pending>();
     private tail: Promise<void> = Promise.resolve();
+
+    /** Listeners for the progress notifications a replay emits between steps. */
+    private progressListeners: Array<(params: unknown) => void> = [];
+
+    /** Last time a progress event was forwarded, so a long replay cannot flood the renderer. */
+    private lastProgressMs = 0;
+
+    /**
+     * Subscribe to replay progress.
+     *
+     * Replays report between steps as JSON-RPC notifications. They are throttled here rather than
+     * in the host: the host knows nothing about how often the panel can repaint, and twenty steps
+     * arriving in a second would queue up behind each other on the event thread.
+     *
+     * @param listener receives the host's params object
+     * @returns a function that unsubscribes
+     */
+    onProgress(listener: (params: unknown) => void): () => void {
+        this.progressListeners.push(listener);
+        return () => {
+            this.progressListeners = this.progressListeners.filter((each) => each !== listener);
+        };
+    }
+
+    private emitProgress(params: unknown): void {
+        const now = Date.now();
+        const phase = (params as {phase?: string} | null)?.phase;
+
+        // A phase change always goes through: "reading the result" arrives once and would be lost
+        // to the throttle of the step before it.
+        if (!phase && now - this.lastProgressMs < PROGRESS_THROTTLE_MS) {
+            return;
+        }
+        this.lastProgressMs = now;
+        for (const listener of this.progressListeners) {
+            try {
+                listener(params);
+            } catch (error) {
+                log.warn(`progress listener failed: ${scrub(messageOf(error, 'error'))}`);
+            }
+        }
+    }
 
     call = (method: string, params: Record<string, unknown>): Promise<unknown> => {
         // Replies are matched by their own JSON-RPC id and the host dispatches each line without
@@ -198,15 +243,22 @@ export class StagehandHost {
     }
 
     private onMessage(body: string): void {
-        let message: {id?: number; result?: unknown; error?: {message?: string}};
+        let message: {id?: number; method?: string; params?: unknown; result?: unknown; error?: {message?: string}};
         try {
             message = JSON.parse(body);
         } catch {
             return;
         }
+
+        // A notification has no id: it reports progress in the middle of a call that is still
+        // outstanding. Handled before the id check, which drops everything without one.
         if (message.id == null) {
+            if (message.method === 'stagehand.progress') {
+                this.emitProgress(message.params);
+            }
             return;
         }
+
         const waiter = this.pending.get(message.id);
         if (!waiter) {
             return;

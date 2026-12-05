@@ -988,6 +988,27 @@ async function pinVisibleTarget(page, selector) {
     }, selector);
 }
 
+/**
+ * Tell the caller how far a replay has got.
+ *
+ * Written as a JSON-RPC notification: no id, so the client's pending-reply table ignores it and no
+ * request is waiting on it. The panel uses this to show "step 2 of 5" instead of one static line
+ * for the whole run, which is the difference between a slow page and a stuck one.
+ *
+ * @param {object} payload seq, index, total, description
+ */
+function reportProgress(payload) {
+    try {
+        process.stdout.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'stagehand.progress',
+            params: payload,
+        })}\n`);
+    } catch {
+        // A closed stdout means the parent is gone; the run will fail on its own.
+    }
+}
+
 async function run(params) {
     const actions = Array.isArray(params.actions) ? params.actions : [];
     if (actions.length === 0) {
@@ -1057,6 +1078,15 @@ async function run(params) {
             }
             let result;
             try {
+                // Before the act, not after: the interesting wait is the click itself and the
+                // redraw that follows it, and a report sent afterwards would arrive as the next
+                // step was already starting.
+                reportProgress({
+                    seq,
+                    index: steps.length + 1,
+                    total: actions.length,
+                    description: action.description || '',
+                });
                 result = await stagehand.act({
                     description: action.description || '',
                     method: stagehandMethod(action.method),
@@ -1076,6 +1106,9 @@ async function run(params) {
             steps.push({seq, ok: true, description: action.description || ''});
         }
         try {
+            // The steps are done and the grid is settling. Saying so separates "still clicking"
+            // from "reading the result", which is the phase the settle wait added.
+            reportProgress({phase: 'reading', total: actions.length});
             const receipt = await readReceipt(page, windowInfo.token);
             return {
                 ok: true,

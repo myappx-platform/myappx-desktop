@@ -46,6 +46,7 @@ import {
     PAGE_OBSERVE,
     PAGE_RECORD,
     PAGE_REPLAY,
+    PAGE_PROGRESS,
     PAGE_SNAPSHOT,
     SHOW_SETTINGS_WINDOW,
     DEVELOPER_MODE_UPDATED,
@@ -335,8 +336,14 @@ function initializeInterCommunicationEventListeners() {
         [pageRecordSchema],
     ));
     ipcMain.handle(PAGE_REPLAY, ipcValidate(
-        (_event: IpcMainInvokeEvent, body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number; column?: string; button?: string; title?: string}>; variables?: Record<string, string>}) =>
-            replayFrozen(body),
+        (event: IpcMainInvokeEvent, body: {actions: Array<{description: string; method: string; selector: string; arguments: string[]; seq?: number; column?: string; button?: string; title?: string}>; variables?: Record<string, string>}) =>
+            replayFrozen(body, (progress) => {
+                // Straight back to the window that asked: it is the one showing the card, and the
+                // run is already blocking that call's reply.
+                if (!event.sender.isDestroyed()) {
+                    event.sender.send(PAGE_PROGRESS, progress);
+                }
+            }),
         [pageReplaySchema],
     ));
     ipcMain.handle(PAGE_OBSERVE, ipcValidate(

@@ -89,6 +89,17 @@ describe('page companion host source', () => {
         expect(source).not.toContain('text.length < 180');
         expect(source).toContain('waitForGridSettled(');
     });
+
+    it('reports step progress as a notification the client can ignore', () => {
+        if (!source) {
+            return;
+        }
+
+        // The run reply is the whole run. Progress travels as a JSON-RPC notification: no id, so a
+        // client that does not know the method drops it instead of mistaking it for a reply.
+        expect(source).toContain("method: 'stagehand.progress'");
+        expect(source).toContain('reportProgress(');
+    });
 });
 
 /** One request, one reply. Rejects with the host's stderr when it never answers. */

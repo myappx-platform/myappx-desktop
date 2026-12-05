@@ -258,6 +258,15 @@ export const PAGE_ACT = 'page-act';
 export const PAGE_ASSIST = 'page-assist';
 export const PAGE_RECORD = 'page-record';
 export const PAGE_REPLAY = 'page-replay';
+
+/**
+ * Progress of a replay that is already running.
+ * <p>
+ * A notification, not a request: the reply to `page-replay` is the whole run, and this is the
+ * "step 2 of 5" that arrives while it is still going. Sending it on the same channel would make
+ * one reply look like many.
+ */
+export const PAGE_PROGRESS = 'page-progress';
 export const PAGE_OBSERVE = 'page-observe';
 export const PAGE_CAPTURE_STEPS = 'page-capture-steps';
 export const PAGE_CAPTURE_STOP = 'page-capture-stop';
