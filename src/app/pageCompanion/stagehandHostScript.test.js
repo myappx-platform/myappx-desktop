@@ -213,6 +213,36 @@ describe('page companion host source', () => {
         // A checkbox is not an editor, or a window grid loses every row.
         expect(rule ? rule[1] : '').toContain(':not([type=checkbox])');
     });
+
+    it('packages every local module the host loads', () => {
+        if (!source) {
+            return;
+        }
+
+        // extraResources is an explicit list. stagehandSettle.js was required by stagehandRules.js
+        // and absent from that list, so the installed host exited 1 before the first step. Walking
+        // the import graph is what catches the next split; a name check of one file would not.
+        const builder = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'electron-builder.ts'), 'utf8');
+        const seen = new Set();
+        const queue = ['stagehand-host.mjs'];
+        while (queue.length > 0) {
+            const name = queue.pop();
+            if (seen.has(name)) {
+                continue;
+            }
+            seen.add(name);
+            const text = fs.readFileSync(path.join(companion, name), 'utf8')
+                .replace(/\/\*[\s\S]*?\*\//g, '')
+                .replace(/\/\/.*$/gm, '');
+            const localImport = /(?:from\s+|require\(\s*)['"](\.\/[^'"]+)['"]/g;
+            for (const match of text.matchAll(localImport)) {
+                queue.push(match[1].replace(/^\.\//, ''));
+            }
+        }
+
+        const missing = [...seen].filter((name) => !builder.includes(`resources/page-companion/${name}`));
+        expect(missing).toEqual([]);
+    });
 });
 
 /** One request, one reply. Rejects with the host's stderr when it never answers. */

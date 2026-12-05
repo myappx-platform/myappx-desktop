@@ -101,6 +101,10 @@ const config = {
             to: 'page-companion/stagehandRules.js',
         },
         {
+            from: 'resources/page-companion/stagehandSettle.js',
+            to: 'page-companion/stagehandSettle.js',
+        },
+        {
             from: 'resources/page-companion/serverLlmClient.js',
             to: 'page-companion/serverLlmClient.js',
         },
