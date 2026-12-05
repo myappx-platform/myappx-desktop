@@ -28,17 +28,22 @@ const PAGE_STEP_SECONDS = 20;
 const PAGE_OBSERVE_SECONDS = 120;
 
 /**
- * The elements that count as one row of data, for both the settle check and the extract.
- *
- * ZK renders a `Listbox` row as `.z-listitem` and a `Grid` row as `.z-row`. The two used to be
- * spelled differently in the two places that need them: the settle check counted only
- * `.z-listitem`, so on a Grid it saw zero rows, decided there was no table, and skipped the wait
- * entirely — the extract then read whatever the page happened to show mid-push.
+ * The row, grid and settle rules live in stagehandSettle.js: they decide when a redrawn table has
+ * stopped moving, which is one concern shared by the extract and the settle check. Re-exported
+ * here so the host keeps one import block.
  */
-const RECEIPT_ROW_SELECTOR = '.z-listitem, .z-row';
-
-/** The containers a data row can live in. */
-const RECEIPT_GRID_SELECTOR = '.z-listbox, .z-grid';
+const {
+    GRID_SETTLE_MS,
+    GRID_SETTLE_POLL_MS,
+    GRID_SETTLE_QUIET_MS,
+    RECEIPT_BUSY_SELECTOR,
+    RECEIPT_GRID_SELECTOR,
+    RECEIPT_ROW_SELECTOR,
+    ROW_EDITOR_SELECTOR,
+    gridSettleDecision,
+    isDataRow,
+    // eslint-disable-next-line import/no-commonjs
+} = require('./stagehandSettle.js');
 
 /**
  * The elements that hold one cell's text, most specific first.
@@ -51,18 +56,6 @@ const RECEIPT_GRID_SELECTOR = '.z-listbox, .z-grid';
  */
 const RECEIPT_CELL_SELECTOR = '.z-listcell, .z-cell';
 const RECEIPT_PLAIN_CELL_SELECTOR = 'td';
-
-/**
- * How long the receipt waits for the grid to stop changing after the last act.
- *
- * A ZK button returns before the server pushes the redrawn table, so the rows are still the old
- * ones — or a half-swapped mix — when the extract runs. This is a ceiling, not a delay: a surface
- * with no grid returns at once, and a stable one stops polling on the second look.
- */
-const GRID_SETTLE_MS = 4000;
-
-/** How often the settle check counts rows. Two equal counts mean the push has landed. */
-const GRID_SETTLE_POLL_MS = 250;
 
 function isShell(url) {
     const lower = (url || '').toLowerCase();
@@ -637,25 +630,29 @@ function receiptSelector(token) {
  *
  * The rules, in the order they are applied:
  *
- * - Only inside a listbox or grid that has at least one `z-listitem`: that is the element ZK
- *   renders per data row. A filter panel is a grid of editors and has none.
- * - A row that contains an `input`, `select` or `textarea` is a filter row, not data.
- * - A calendar popup is not a grid at all; excluding rows without `z-listitem` already drops it.
+ * - Only inside a listbox or grid. The page hands over visible containers only, so a tab ZK left
+ *   in the document with `display: none` is already gone.
+ * - A grid row that contains an editor is a filter row, not data. A listbox row is kept even
+ *   when it contains one: iDempiere renders every Yes-No cell as a checkbox, including read-only
+ *   ones, and dropping those rows emptied the receipt of any list that has an Active column.
+ * - A calendar popup is not a grid at all; it never arrives here.
  * - Each cell is trimmed on its own, and a row is kept even when it is long. Dropping long rows
  *   was what removed the real data in the first place.
  *
- * @param {Array<{rows?: Array<{cells?: string[], hasEditor?: boolean}>}>} grids grids found in the window
+ * @param {Array<{listbox?: boolean, rows?: Array<{cells?: string[], hasEditor?: boolean}>}>} grids
+ *        grids found in the window
  * @param {number} [limit] most rows to keep, default 20
- * @returns {string[]} one line per data row, cells separated by a middle dot
+ * @returns {string[]} one line per data row, cells separated by a bar
  */
 function receiptRows(grids, limit = 20) {
     const list = Array.isArray(grids) ? grids : [];
     const keep = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 20;
     const rows = [];
     for (const grid of list) {
+        const listbox = Boolean(grid && grid.listbox);
         const cellsOf = Array.isArray(grid && grid.rows) ? grid.rows : [];
         for (const row of cellsOf) {
-            if (!row || row.hasEditor) {
+            if (!isDataRow(row, listbox)) {
                 continue;
             }
             const cells = (Array.isArray(row.cells) ? row.cells : []).
@@ -689,6 +686,14 @@ function receiptTitle(facts) {
     }
     return String((facts && facts.tab) || '').replace(/\s+/g, ' ').trim();
 }
+
+/**
+ * Whether the samples taken since the last click show a grid that has finished redrawing.
+ *
+ * The rule lives in stagehandSettle.js: it decides by elapsed time and by whether the rows
+ * actually changed, which is what makes an unchanged table wait out ZK's 900ms busy delay instead
+ * of being read as the result. Re-exported with the rest of that module.
+ */
 
 function classifyObserveError(error, configured) {
     if (!configured) {
@@ -742,10 +747,13 @@ module.exports = {
     METHODS,
     GRID_SETTLE_MS,
     GRID_SETTLE_POLL_MS,
+    GRID_SETTLE_QUIET_MS,
+    RECEIPT_BUSY_SELECTOR,
     RECEIPT_CELL_SELECTOR,
     RECEIPT_GRID_SELECTOR,
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
+    ROW_EDITOR_SELECTOR,
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
@@ -753,6 +761,7 @@ module.exports = {
     classifyObserveError,
     clipMark,
     controlSelector,
+    isDataRow,
     isPositionSelector,
     looksVolatileId,
     selectorMatchesMark,
@@ -767,6 +776,7 @@ module.exports = {
     receiptSelector,
     receiptRows,
     receiptTitle,
+    gridSettleDecision,
     recordedMethod,
     withoutFocusClicks,
     scopeSelector,

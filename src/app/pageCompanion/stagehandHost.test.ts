@@ -132,9 +132,12 @@ describe('stagehand host client', () => {
         const {default: host} = require('app/pageCompanion/stagehandHost');
 
         const seen: unknown[] = [];
-        const detach = host.onProgress((params: unknown) => seen.push(params));
 
-        const running = host.call('stagehand.run', {port: '9222', actions: [{description: 'Refresh'}]}) as Promise<{ok: boolean}>;
+        const running = host.call(
+            'stagehand.run',
+            {port: '9222', actions: [{description: 'Refresh'}]},
+            (params: unknown) => seen.push(params),
+        ) as Promise<{ok: boolean}>;
         await nextTick();
         child.stdout.emit('data', Buffer.from(`${JSON.stringify({
             jsonrpc: '2.0',
@@ -156,7 +159,46 @@ describe('stagehand host client', () => {
             {phase: 'reading', total: 2},
         ]);
 
-        detach();
+        host.stop();
+    });
+
+    it('does not give a waiting run the progress of the run in front of it', async () => {
+        // The listener used to be registered when the call was queued. The run still executing
+        // then painted its step numbers onto the card that had not started.
+        const child = fakeChild();
+        mockSpawn.mockReturnValue(child);
+        const {default: host} = require('app/pageCompanion/stagehandHost');
+
+        const firstSeen: unknown[] = [];
+        const secondSeen: unknown[] = [];
+        const first = host.call('stagehand.run', {actions: [{description: 'A'}]}, (params: unknown) => {
+            firstSeen.push(params);
+        }) as Promise<{ok: boolean}>;
+        const second = host.call('stagehand.run', {actions: [{description: 'B'}]}, (params: unknown) => {
+            secondSeen.push(params);
+        }) as Promise<{ok: boolean}>;
+        await nextTick();
+
+        const step = {seq: 10, index: 1, total: 1, description: 'A'};
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+            jsonrpc: '2.0', method: 'stagehand.progress', params: step,
+        })}\n`));
+        expect(firstSeen).toEqual([step]);
+        expect(secondSeen).toEqual([]);
+
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({jsonrpc: '2.0', id: 1, result: {ok: true}})}\n`));
+        await expect(first).resolves.toEqual({ok: true});
+        await nextTick();
+
+        const next = {seq: 20, index: 1, total: 1, description: 'B'};
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+            jsonrpc: '2.0', method: 'stagehand.progress', params: next,
+        })}\n`));
+        expect(firstSeen).toEqual([step]);
+        expect(secondSeen).toEqual([next]);
+
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({jsonrpc: '2.0', id: 2, result: {ok: true}})}\n`));
+        await expect(second).resolves.toEqual({ok: true});
         host.stop();
     });
 });

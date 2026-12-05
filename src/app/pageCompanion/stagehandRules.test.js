@@ -14,6 +14,9 @@ const {
     receiptSelector,
     receiptRows,
     receiptTitle,
+    gridSettleDecision,
+    isDataRow,
+    ROW_EDITOR_SELECTOR,
     recordedMethod,
     selectorMatchesMark,
     slotNameFor,
@@ -316,6 +319,29 @@ describe('stagehand host rules', () => {
         ]);
     });
 
+    it('keeps a listbox row whose Yes-No cell is a checkbox', () => {
+        // iDempiere renders every Boolean cell as an input, including a read-only Active column.
+        // Treating that as a filter dropped the whole list. A grid of editors is still a filter.
+        const grids = [
+            {
+                listbox: true,
+                rows: [
+                    {hasEditor: true, cells: ['Patio Chair', 'Y']},
+                    {hasEditor: true, cells: ['Oak Tree', 'N']},
+                ],
+            },
+            {
+                rows: [
+                    {hasEditor: true, cells: ['Name', 'Patio']},
+                ],
+            },
+        ];
+        expect(receiptRows(grids)).toEqual([
+            'Patio Chair | Y',
+            'Oak Tree | N',
+        ]);
+    });
+
     it('keeps a long data row instead of dropping it', () => {
         // The old rule kept only text under 180 characters, which discarded the real rows and left
         // the short filter labels behind. A row of five wide cells is well past that and is data.
@@ -331,6 +357,71 @@ describe('stagehand host rules', () => {
         expect(receiptRows([{rows: [{hasEditor: false, cells: ['', '  ', 'HQ']}]}])).toEqual(['HQ']);
         expect(receiptRows([])).toEqual([]);
         expect(receiptRows(null)).toEqual([]);
+    });
+
+    it('does not treat the old rows as a settled grid', () => {
+        // The frame right after the click still shows the previous result. ZK draws its busy mask
+        // only after `zk.procDelay` (900ms), so the first looks show the old table with no mask at
+        // all; two of them used to end the wait and the receipt reported those rows as the result.
+        const oldRows = {at: 0, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false};
+        expect(gridSettleDecision([oldRows])).toBe('pending');
+        expect(gridSettleDecision([
+            oldRows,
+            {at: 250, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false},
+            {at: 500, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false},
+        ])).toBe('pending');
+    });
+
+    it('settles once the redraw has landed and stopped', () => {
+        const oldRows = {at: 0, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false};
+        const newRows = {at: 500, grids: 1, signature: '2\nHQ | Chair\nHQ | Table', mask: false};
+
+        // The rows changed, so the server answered. One more look at the same rows is the result.
+        expect(gridSettleDecision([oldRows, newRows])).toBe('pending');
+        expect(gridSettleDecision([oldRows, newRows, {...newRows, at: 750}])).toBe('settled');
+    });
+
+    it('ignores rows seen behind a busy mask', () => {
+        // A mask means the server has not answered; whatever is behind it is the old table, even
+        // if it has looked the same for a while and even if it changed under the mask.
+        const same = {at: 0, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false};
+        expect(gridSettleDecision([
+            same,
+            {at: 1300, grids: 1, signature: same.signature, mask: true},
+        ])).toBe('pending');
+
+        // Mask clears onto the same rows: that is the answer to a search that found the same rows.
+        expect(gridSettleDecision([
+            same,
+            {at: 1300, grids: 1, signature: same.signature, mask: true},
+            {at: 1550, grids: 1, signature: same.signature, mask: false},
+            {at: 1800, grids: 1, signature: same.signature, mask: false},
+        ])).toBe('settled');
+    });
+
+    it('waits out ZK busy delay when the rows never change', () => {
+        // No mask ever arrives (a fast local click), so the only signal is time: the table has to
+        // hold still past 900ms before "the same rows" can mean "the same rows came back".
+        const same = {at: 0, grids: 1, signature: '8\nHQ | Oak\nHQ | Azalea', mask: false};
+        expect(gridSettleDecision([same, {...same, at: 500}])).toBe('pending');
+        expect(gridSettleDecision([same, {...same, at: 900}])).toBe('pending');
+        expect(gridSettleDecision([same, {...same, at: 1250}])).toBe('settled');
+    });
+
+    it('settles at once when the surface has no visible grid', () => {
+        expect(gridSettleDecision([{at: 0, grids: 0, signature: '', mask: false}])).toBe('settled');
+        expect(gridSettleDecision([])).toBe('pending');
+    });
+
+    it('counts a selected row checkbox as data, not as a filter', () => {
+        // GridTabRowRenderer puts a selection checkbox in every row of a window grid, and Yes-No
+        // cells are checkboxes too. Treating any input as an editor emptied the receipt on those
+        // windows, so the rule is: only a text input, select or textarea makes a row a filter.
+        expect(isDataRow({hasEditor: false}, false)).toBe(true);
+        expect(isDataRow({hasEditor: true}, false)).toBe(false);
+        expect(isDataRow({hasEditor: true}, true)).toBe(true);
+        expect(isDataRow(null, false)).toBe(false);
+        expect(ROW_EDITOR_SELECTOR).toBe('input:not([type=checkbox]), select, textarea');
     });
 
     it('titles the receipt with the tab label when there is no window caption', () => {

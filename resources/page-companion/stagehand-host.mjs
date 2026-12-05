@@ -10,6 +10,7 @@ import {
     controlSelector,
     GRID_SETTLE_MS,
     GRID_SETTLE_POLL_MS,
+    gridSettleDecision,
     isPositionSelector,
     selectorMatchesMark,
     slotNameFor,
@@ -20,10 +21,12 @@ import {
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
+    RECEIPT_BUSY_SELECTOR,
     RECEIPT_CELL_SELECTOR,
     RECEIPT_GRID_SELECTOR,
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
+    ROW_EDITOR_SELECTOR,
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
@@ -181,6 +184,21 @@ const ACTIVE_ROOT_SELECTOR = '.z-window, .z-tabpanel';
  */
 async function activeWindow(page) {
     const candidates = await page.evaluate((rootSelector) => {
+        // The selected tab's label lives under `.z-tabs`, a sibling of `.z-tabpanels`, so it is
+        // never a descendant of the panel that holds it. Walking out to the tabbox is the only way
+        // a surface with no window caption gets its name. Defined inside the evaluate because the
+        // page cannot import; activeWindow uses the same spelling twice.
+        const tabCaptionOf = (node) => {
+            if (!node) {
+                return '';
+            }
+            const panel = node.closest ? (node.closest('.z-tabpanel') || node) : node;
+            const tabbox = panel.closest ? panel.closest('.z-tabbox') : null;
+            const own = node.querySelector ? node.querySelector('.z-tab-selected .z-tab-text') : null;
+            const fromBox = tabbox ? tabbox.querySelector('.z-tabs .z-tab-selected .z-tab-text') : null;
+            const el = own || fromBox;
+            return el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        };
         return Array.from(document.querySelectorAll(rootSelector)).map((el, index) => {
             const style = window.getComputedStyle(el);
             const rect = el.getBoundingClientRect();
@@ -190,8 +208,7 @@ async function activeWindow(page) {
             const captionEl = el.querySelector('.z-caption-content, .z-window-header');
 
             // A tab panel has no window caption; its tab label is the name the operator reads.
-            const tabEl = el.querySelector('.z-tab-selected .z-tab-text');
-            const tabCaption = tabEl ? (tabEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            const tabCaption = tabCaptionOf(el);
             return {
                 index,
                 visible: true,
@@ -210,6 +227,17 @@ async function activeWindow(page) {
     const index = visible[chosen].index;
     const token = `myappx-window-${Date.now()}`;
     const marked = await page.evaluate((payload) => {
+        const tabCaptionOf = (node) => {
+            if (!node) {
+                return '';
+            }
+            const panel = node.closest ? (node.closest('.z-tabpanel') || node) : node;
+            const tabbox = panel.closest ? panel.closest('.z-tabbox') : null;
+            const own = node.querySelector ? node.querySelector('.z-tab-selected .z-tab-text') : null;
+            const fromBox = tabbox ? tabbox.querySelector('.z-tabs .z-tab-selected .z-tab-text') : null;
+            const el = own || fromBox;
+            return el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        };
         document.querySelectorAll('[data-myappx-active]').forEach((el) => {
             el.removeAttribute('data-myappx-active');
         });
@@ -228,9 +256,7 @@ async function activeWindow(page) {
         if (captionEl) {
             return (captionEl.textContent || '').replace(/\s+/g, ' ').trim();
         }
-        const own = target.querySelector('.z-tab-selected .z-tab-text');
-        const tabEl = own || target.parentElement?.querySelector('.z-tab-selected .z-tab-text');
-        return tabEl ? (tabEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        return tabCaptionOf(target);
     }, {index, token, rootSelector: ACTIVE_ROOT_SELECTOR});
     return {caption: marked || '', token, fields: visible[chosen].fields || 0};
 }
@@ -372,10 +398,16 @@ async function readReceipt(page, token) {
         if (!active) {
             return null;
         }
+        const visible = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
         const captionEl = active.querySelector('.z-caption-content, .z-window-header');
-        const ownTab = active.querySelector('.z-tab-selected .z-tab-text');
-        const tabEl = ownTab || (active.parentElement
-            ? active.parentElement.querySelector('.z-tab-selected .z-tab-text') : null);
+
+        // The selected tab's label lives under `.z-tabs`, which is a sibling of `.z-tabpanels`,
+        // not a descendant of the window or of the tabpanel that holds it. Walking up to the
+        // tabbox is the only way a surface with no window caption gets its name.
+        const panel = active.closest ? (active.closest('.z-tabpanel') || active) : active;
+        const tabbox = panel.closest ? panel.closest('.z-tabbox') : null;
+        const tabEl = tabbox ? tabbox.querySelector('.z-tabs .z-tab-selected .z-tab-text') : null;
+
         // Raw facts only: which rows carry editors, and what each cell says. The rules that decide
         // what counts as a data row live in receiptRows, where they can be tested without a DOM.
         // One selector per element the two ZK containers actually render. A Listbox row holds
@@ -384,14 +416,18 @@ async function readReceipt(page, token) {
         // receipt on exactly the container most Info Windows use. `td` is the fallback for a plain
         // table, and is only consulted when neither ZK class matched: a Grid cell is `td.z-cell`,
         // so listing both at once would print every Grid cell twice.
-        const grids = Array.from(active.querySelectorAll(sel.grids)).map((grid) => ({
-            rows: Array.from(grid.querySelectorAll(sel.rows)).map((row) => {
+        //
+        // Hidden tabs stay in the document with `display: none`. Taking every row in the window
+        // filled the receipt with the tab that is not on screen, often before the visible one.
+        const grids = Array.from(active.querySelectorAll(sel.grids)).filter(visible).map((grid) => ({
+            listbox: Boolean(grid.matches && grid.matches('.z-listbox')),
+            rows: Array.from(grid.querySelectorAll(sel.rows)).filter(visible).map((row) => {
                 let cells = Array.from(row.querySelectorAll(sel.cells));
                 if (cells.length === 0) {
                     cells = Array.from(row.querySelectorAll(sel.plainCells));
                 }
                 return {
-                    hasEditor: !!row.querySelector('input, select, textarea'),
+                    hasEditor: Boolean(row.querySelector(sel.editor)),
                     cells: cells.map((cell) => cell.textContent || ''),
                 };
             }),
@@ -407,6 +443,7 @@ async function readReceipt(page, token) {
         rows: RECEIPT_ROW_SELECTOR,
         cells: RECEIPT_CELL_SELECTOR,
         plainCells: RECEIPT_PLAIN_CELL_SELECTOR,
+        editor: ROW_EDITOR_SELECTOR,
     });
     if (!facts) {
         return {title: '', text: '', settled};
@@ -419,41 +456,91 @@ async function readReceipt(page, token) {
 }
 
 /**
- * Wait until the marked window's grid stops changing, or a short budget runs out.
+ * One look at the visible data rows inside the marked window.
  *
- * ZK renders one `z-listitem` per data row. Counting them twice a few hundred milliseconds apart
- * distinguishes "the push has arrived" from "the table is still being swapped", which is what the
- * receipt used to capture. A page with no grid at all settles at once; a grid that never stops
- * changing is returned as it is, and the caller says the extract was not confirmed.
+ * Hidden tabs are excluded the same way the extract excludes them: a row ZK has not laid out has
+ * no client rect. Filter rows are excluded too, by the shared rule, so the signature tracks the
+ * table and not the parameter panel that sits above it and never changes.
  *
- * @returns {Promise<boolean>} true when the row count was stable, false when the budget ran out
+ * The busy mask is read from the whole document, because `Clients.showBusy` hangs it on the page
+ * rather than inside the window. It is a hint only: ZK draws it after `zk.procDelay` (900ms by
+ * default), so an early look will not see one and the quiet window has to cover that gap.
+ *
+ * @returns {Promise<{at: number, grids: number, signature: string, mask: boolean}>}
+ */
+async function sampleGrid(page, selector) {
+    const at = Date.now();
+    const sample = await page.evaluate((args) => {
+        const visible = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
+        const active = document.querySelector(args.root);
+        if (!active) {
+            return {grids: 0, signature: '', mask: false};
+        }
+        // Mirrors isDataRow in stagehandSettle.js: a listbox row is data even when it carries a
+        // checkbox, a grid row with a text editor is a filter row. The page cannot import, so the
+        // two spellings are kept in step by a test that runs both over the same rows.
+        const isData = (row, listbox) => (listbox
+            ? true
+            : !row.querySelector(args.editor));
+        const grids = Array.from(active.querySelectorAll(args.grids)).filter(visible);
+        const rows = [];
+        grids.forEach((grid) => {
+            const listbox = Boolean(grid.matches && grid.matches('.z-listbox'));
+            Array.from(grid.querySelectorAll(args.row)).forEach((row) => {
+                if (visible(row) && isData(row, listbox)) {
+                    rows.push(row);
+                }
+            });
+        });
+        const textOf = (row) => (row && row.textContent ? row.textContent : '').
+            replace(/\s+/g, ' ').
+            trim().
+            slice(0, 80);
+        const first = rows.length > 0 ? textOf(rows[0]) : '';
+        const last = rows.length > 0 ? textOf(rows[rows.length - 1]) : '';
+        return {
+            grids: grids.length,
+            signature: `${rows.length}\n${first}\n${last}`,
+            mask: Array.from(document.querySelectorAll(args.mask)).some(visible),
+        };
+    }, {
+        root: selector,
+        grids: RECEIPT_GRID_SELECTOR,
+        row: RECEIPT_ROW_SELECTOR,
+        mask: RECEIPT_BUSY_SELECTOR,
+        editor: ROW_EDITOR_SELECTOR,
+    });
+    return {...sample, at};
+}
+
+/**
+ * Wait until the marked window's visible grid has finished redrawing, or a short budget runs out.
+ *
+ * Two equal row counts are not a settle: the old rows are still there until the server push lands,
+ * and a search that returns the same number of rows used to be reported as the new result. The
+ * decision itself lives in {@link gridSettleDecision}: a busy mask holds the wait, a signature
+ * that changed and then held still ends it, and a table that never changed has to hold still for
+ * longer than ZK's busy delay. A surface with no grid ends the wait at once.
+ *
+ * @returns {Promise<boolean>} true when the grid settled, false when the budget ran out
  */
 async function waitForGridSettled(page, selector) {
     const deadline = Date.now() + GRID_SETTLE_MS;
-    let previous = -1;
+    const samples = [];
     while (Date.now() < deadline) {
-        let count;
+        let sample;
         try {
-            count = await page.evaluate((args) => {
-                const active = document.querySelector(args.root);
-                if (!active) {
-                    return -1;
-                }
-                // Same selector the extract uses. Counting only `.z-listitem` made a Grid look like
-                // a surface with no table, and the wait was skipped on exactly the pages it is for.
-                return active.querySelectorAll(args.row).length;
-            }, {root: selector, row: RECEIPT_ROW_SELECTOR});
+            sample = await sampleGrid(page, selector);
         } catch {
             return false;
         }
-        if (count <= 0) {
-            // No grid on this surface: nothing to wait for.
+        if (sample == null) {
+            return false;
+        }
+        samples.push(sample);
+        if (gridSettleDecision(samples) === 'settled') {
             return true;
         }
-        if (count === previous) {
-            return true;
-        }
-        previous = count;
         await new Promise((resolve) => {
             setTimeout(resolve, GRID_SETTLE_POLL_MS);
         });

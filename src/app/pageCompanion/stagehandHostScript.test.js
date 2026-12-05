@@ -125,6 +125,18 @@ describe('page companion host source', () => {
         // container most Info Windows use.
         expect(source).toContain('RECEIPT_CELL_SELECTOR');
         expect(source).toContain('.z-listcell');
+
+        // A hidden tab stays in the document. The extract and the settle check both keep a row
+        // only when it is laid out, and a listbox row is tagged so a Yes-No checkbox is not a filter.
+        expect(source).toContain('getClientRects');
+        expect(source).toContain('listbox:');
+        expect(source).toContain('gridSettleDecision(');
+        expect(source).toContain('RECEIPT_BUSY_SELECTOR');
+
+        // The tab label is not inside the tabpanel. The receipt walks up to the tabbox for it.
+        expect(source).toContain('.z-tabbox');
+        expect(source).toContain('.z-tabs .z-tab-selected .z-tab-text');
+
         // A Grid cell is `td.z-cell`; taking both at once prints every cell twice.
         expect(source).not.toContain("'.z-cell, td'");
     });
@@ -176,6 +188,30 @@ describe('page companion host source', () => {
             && new RegExp(`\\b${name}\\b`).test(body));
 
         expect(missing).toEqual([]);
+    });
+
+    it('counts the same rows the receipt keeps', () => {
+        if (!source) {
+            return;
+        }
+
+        // The settle signature has to track data rows only. If it counted filter rows, the panel a
+        // user typed into would be the difference and a redraw of the table would go unnoticed; if
+        // it dropped checkbox rows the way the old extract did, a window grid would look empty.
+        // Both sides must agree with isDataRow in stagehandSettle.js, which the page cannot import.
+        const settle = fs.readFileSync(path.join(companion, 'stagehandSettle.js'), 'utf8');
+        const rule = settle.match(/const ROW_EDITOR_SELECTOR = '([^']+)'/);
+        expect(rule).not.toBeNull();
+
+        // The extract marks a row with the same selector it hands to the rule.
+        expect(source).toContain('editor: ROW_EDITOR_SELECTOR');
+        expect(source).toContain('hasEditor: Boolean(row.querySelector(sel.editor))');
+
+        // And the settle sample filters with it before taking the signature.
+        expect(source).toContain('!row.querySelector(args.editor)');
+
+        // A checkbox is not an editor, or a window grid loses every row.
+        expect(rule ? rule[1] : '').toContain(':not([type=checkbox])');
     });
 });
 

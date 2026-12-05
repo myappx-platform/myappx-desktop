@@ -88,13 +88,22 @@ export class StagehandHost {
         }
     }
 
-    call = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    call = (
+        method: string,
+        params: Record<string, unknown>,
+        onProgress?: (params: unknown) => void,
+    ): Promise<unknown> => {
         // Replies are matched by their own JSON-RPC id and the host dispatches each line without
         // waiting for the previous one, so an out-of-band call cannot resolve the wrong waiter.
+        // The progress listener is attached inside callOnce, not here: this call may still be
+        // waiting behind another run, and a listener registered now would hear that run's steps.
         if (OUT_OF_BAND.has(method)) {
-            return this.callOnce(method, params);
+            return this.callOnce(method, params, onProgress);
         }
-        const next = this.tail.then(() => this.callOnce(method, params), () => this.callOnce(method, params));
+        const next = this.tail.then(
+            () => this.callOnce(method, params, onProgress),
+            () => this.callOnce(method, params, onProgress),
+        );
         this.tail = next.then(() => undefined, () => undefined);
         return next;
     };
@@ -108,11 +117,20 @@ export class StagehandHost {
         this.buffer = Buffer.alloc(0);
     };
 
-    private async callOnce(method: string, params: Record<string, unknown>): Promise<unknown> {
+    private async callOnce(
+        method: string,
+        params: Record<string, unknown>,
+        onProgress?: (params: unknown) => void,
+    ): Promise<unknown> {
         const started = await this.ensureStarted();
         if (!started) {
             return {ok: false, error: 'the desktop companion is not available'};
         }
+
+        // Only while this request is the one in flight. A run queued behind it must not see these
+        // notifications, and the previous run's throttle must not swallow this run's first step.
+        const detach = onProgress ? this.onProgress(onProgress) : () => undefined;
+        this.lastProgressMs = 0;
         try {
             return await this.request(method, params);
         } catch (error) {
@@ -121,6 +139,8 @@ export class StagehandHost {
             // A request that never reached the host is not a page failure. Saying so keeps the
             // card from claiming the selector was missing.
             return {ok: false, error: message === 'timeout' ? 'step failed' : message};
+        } finally {
+            detach();
         }
     }
 
