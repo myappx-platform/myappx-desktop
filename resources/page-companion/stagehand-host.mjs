@@ -1136,12 +1136,20 @@ async function run(params) {
     } finally {
         // The mark only chose the node for this run. Clearing it here also covers a step that
         // failed halfway, which returned before the old clean-up at the end of the loop.
+        //
+        // The replay strip goes with it. The plugin also removes it, but that call goes through a
+        // ZK event thread that may already be gone, and a strip that outlives its run is a lie
+        // about the page state. This is the one place that still has the browser.
         if (page) {
             try {
                 await page.evaluate(() => {
                     document.querySelectorAll('[data-myappx-target]').forEach((el) => {
                         el.removeAttribute('data-myappx-target');
                     });
+                    const overlay = document.querySelector('[data-myappx-overlay]');
+                    if (overlay && overlay.parentNode) {
+                        overlay.parentNode.removeChild(overlay);
+                    }
                 });
             } catch {
                 // The page may already be gone with the session.

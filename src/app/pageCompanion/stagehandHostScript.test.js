@@ -107,18 +107,47 @@ describe('page companion host source', () => {
         }
 
         // stagehand-host.mjs is not type-checked: `GRID_SETTLE_MS` was referenced after the rule
-        // moved into stagehandRules.js and the import was never added. The module still parsed and
-        // every source-level test passed; it only failed when a real replay reached readReceipt.
-        // A name used at module scope but not imported is a ReferenceError only at call time.
-        const imported = new Set(
-            (source.match(/import\s*\{([\s\S]*?)\}\s*from\s*'\.\/stagehandRules\.js'/)?.[1] || '')
-                .split(',')
-                .map((name) => name.trim())
-                .filter(Boolean),
-        );
-        for (const name of ['GRID_SETTLE_MS', 'GRID_SETTLE_POLL_MS', 'receiptRows', 'receiptTitle']) {
-            expect(imported.has(name)).toBe(true);
+        // moved into stagehandRules.js and the import was never added. The module still parsed,
+        // answered requests, and passed every source-level test; it only failed when a real replay
+        // reached readReceipt. Checking the import list against the names actually used is the only
+        // source-level rule that catches that class, so it covers every export, not just these two.
+        const rulesSource = fs.readFileSync(path.join(companion, 'stagehandRules.js'), 'utf8');
+        const exportedBlock = rulesSource.match(/module\.exports\s*=\s*\{([\s\S]*?)\n\};/);
+        const exported = (exportedBlock ? exportedBlock[1] : '')
+            .split(',')
+            .map((name) => name.replace(/\/\/.*$/gm, '').trim())
+            .filter(Boolean);
+
+        if (exported.length === 0) {
+            throw new Error('could not read the exports of stagehandRules.js; the guard is not running');
         }
+
+        const importEnd = source.indexOf("} from './stagehandRules.js'");
+        if (importEnd < 0) {
+            throw new Error('stagehand-host.mjs no longer imports stagehandRules.js');
+        }
+        const importStart = source.lastIndexOf('import {', importEnd);
+        if (importStart < 0) {
+            throw new Error('could not find the stagehandRules import block');
+        }
+        const imported = new Set(source
+            .slice(importStart + 'import {'.length, importEnd)
+            .split(',')
+            .map((name) => name.replace(/\/\/.*$/gm, '').trim())
+            .filter(Boolean));
+
+        // Comments name these constants too ("read from CARRIER_SELECTOR: this function is
+        // serialized"), and a comment is not a use. Strip them before looking for references.
+        const body = source
+            .concat()
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/.*$/gm, '')
+            .replace(source.slice(importStart, importEnd + "} from './stagehandRules.js'".length), '');
+
+        const missing = exported.filter((name) => !imported.has(name)
+            && new RegExp(`\\b${name}\\b`).test(body));
+
+        expect(missing).toEqual([]);
     });
 });
 
