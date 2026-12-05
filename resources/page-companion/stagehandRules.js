@@ -28,6 +28,19 @@ const PAGE_STEP_SECONDS = 20;
 const PAGE_OBSERVE_SECONDS = 120;
 
 /**
+ * The elements that count as one row of data, for both the settle check and the extract.
+ *
+ * ZK renders a `Listbox` row as `.z-listitem` and a `Grid` row as `.z-row`. The two used to be
+ * spelled differently in the two places that need them: the settle check counted only
+ * `.z-listitem`, so on a Grid it saw zero rows, decided there was no table, and skipped the wait
+ * entirely — the extract then read whatever the page happened to show mid-push.
+ */
+const RECEIPT_ROW_SELECTOR = '.z-listitem, .z-row';
+
+/** The containers a data row can live in. */
+const RECEIPT_GRID_SELECTOR = '.z-listbox, .z-grid';
+
+/**
  * How long the receipt waits for the grid to stop changing after the last act.
  *
  * A ZK button returns before the server pushes the redrawn table, so the rows are still the old
@@ -35,6 +48,7 @@ const PAGE_OBSERVE_SECONDS = 120;
  * with no grid returns at once, and a stable one stops polling on the second look.
  */
 const GRID_SETTLE_MS = 4000;
+
 /** How often the settle check counts rows. Two equal counts mean the push has landed. */
 const GRID_SETTLE_POLL_MS = 250;
 
@@ -716,6 +730,8 @@ module.exports = {
     METHODS,
     GRID_SETTLE_MS,
     GRID_SETTLE_POLL_MS,
+    RECEIPT_GRID_SELECTOR,
+    RECEIPT_ROW_SELECTOR,
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,

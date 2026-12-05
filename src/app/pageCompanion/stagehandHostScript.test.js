@@ -101,6 +101,20 @@ describe('page companion host source', () => {
         expect(source).toContain('reportProgress(');
     });
 
+    it('uses one row selector for the settle check and the extract', () => {
+        if (!source) {
+            return;
+        }
+
+        // They were spelled differently: the settle check counted only `.z-listitem` while the
+        // extract also took `.z-row`. On a ZK Grid the wait therefore saw zero rows, decided there
+        // was no table, and read whatever the page showed mid-push -- the exact case it exists for.
+        expect(source).toContain('RECEIPT_ROW_SELECTOR');
+        expect(source).toContain('RECEIPT_GRID_SELECTOR');
+        expect(source).not.toContain("querySelectorAll('.z-listitem')");
+        expect(source).not.toContain("'.z-listbox, .z-grid'");
+    });
+
     it('imports every settle constant it uses', () => {
         if (!source) {
             return;

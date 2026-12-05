@@ -20,6 +20,8 @@ import {
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
+    RECEIPT_GRID_SELECTOR,
+    RECEIPT_ROW_SELECTOR,
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
@@ -364,7 +366,7 @@ async function readReceipt(page, token) {
     }
     const settled = await waitForGridSettled(page, selector);
     const facts = await page.evaluate((sel) => {
-        const active = document.querySelector(sel);
+        const active = document.querySelector(sel.root);
         if (!active) {
             return null;
         }
@@ -374,8 +376,8 @@ async function readReceipt(page, token) {
             ? active.parentElement.querySelector('.z-tab-selected .z-tab-text') : null);
         // Raw facts only: which rows carry editors, and what each cell says. The rules that decide
         // what counts as a data row live in receiptRows, where they can be tested without a DOM.
-        const grids = Array.from(active.querySelectorAll('.z-listbox, .z-grid')).map((grid) => ({
-            rows: Array.from(grid.querySelectorAll('.z-listitem, .z-row')).map((row) => ({
+        const grids = Array.from(active.querySelectorAll(sel.grids)).map((grid) => ({
+            rows: Array.from(grid.querySelectorAll(sel.rows)).map((row) => ({
                 hasEditor: !!row.querySelector('input, select, textarea'),
                 cells: Array.from(row.querySelectorAll('.z-cell, td')).map((cell) => cell.textContent || ''),
             })),
@@ -385,7 +387,11 @@ async function readReceipt(page, token) {
             tab: tabEl ? tabEl.textContent || '' : '',
             grids,
         };
-    }, selector);
+    }, {
+        root: selector,
+        grids: RECEIPT_GRID_SELECTOR,
+        rows: RECEIPT_ROW_SELECTOR,
+    });
     if (!facts) {
         return {title: '', text: '', settled};
     }
@@ -412,13 +418,15 @@ async function waitForGridSettled(page, selector) {
     while (Date.now() < deadline) {
         let count;
         try {
-            count = await page.evaluate((sel) => {
-                const active = document.querySelector(sel);
+            count = await page.evaluate((args) => {
+                const active = document.querySelector(args.root);
                 if (!active) {
                     return -1;
                 }
-                return active.querySelectorAll('.z-listitem').length;
-            }, selector);
+                // Same selector the extract uses. Counting only `.z-listitem` made a Grid look like
+                // a surface with no table, and the wait was skipped on exactly the pages it is for.
+                return active.querySelectorAll(args.row).length;
+            }, {root: selector, row: RECEIPT_ROW_SELECTOR});
         } catch {
             return false;
         }
