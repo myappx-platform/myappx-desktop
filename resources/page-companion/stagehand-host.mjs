@@ -20,7 +20,9 @@ import {
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
+    RECEIPT_CELL_SELECTOR,
     RECEIPT_GRID_SELECTOR,
+    RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
     pickTargetWindow,
     pickWebuiPage,
@@ -376,11 +378,23 @@ async function readReceipt(page, token) {
             ? active.parentElement.querySelector('.z-tab-selected .z-tab-text') : null);
         // Raw facts only: which rows carry editors, and what each cell says. The rules that decide
         // what counts as a data row live in receiptRows, where they can be tested without a DOM.
+        // One selector per element the two ZK containers actually render. A Listbox row holds
+        // `.z-listcell` children, a Grid row holds `.z-cell`. Without the listcell half a Listbox
+        // reported every row with no cells, and receiptRows then dropped all of them -- an empty
+        // receipt on exactly the container most Info Windows use. `td` is the fallback for a plain
+        // table, and is only consulted when neither ZK class matched: a Grid cell is `td.z-cell`,
+        // so listing both at once would print every Grid cell twice.
         const grids = Array.from(active.querySelectorAll(sel.grids)).map((grid) => ({
-            rows: Array.from(grid.querySelectorAll(sel.rows)).map((row) => ({
-                hasEditor: !!row.querySelector('input, select, textarea'),
-                cells: Array.from(row.querySelectorAll('.z-cell, td')).map((cell) => cell.textContent || ''),
-            })),
+            rows: Array.from(grid.querySelectorAll(sel.rows)).map((row) => {
+                let cells = Array.from(row.querySelectorAll(sel.cells));
+                if (cells.length === 0) {
+                    cells = Array.from(row.querySelectorAll(sel.plainCells));
+                }
+                return {
+                    hasEditor: !!row.querySelector('input, select, textarea'),
+                    cells: cells.map((cell) => cell.textContent || ''),
+                };
+            }),
         }));
         return {
             caption: captionEl ? captionEl.textContent || '' : '',
@@ -391,6 +405,8 @@ async function readReceipt(page, token) {
         root: selector,
         grids: RECEIPT_GRID_SELECTOR,
         rows: RECEIPT_ROW_SELECTOR,
+        cells: RECEIPT_CELL_SELECTOR,
+        plainCells: RECEIPT_PLAIN_CELL_SELECTOR,
     });
     if (!facts) {
         return {title: '', text: '', settled};

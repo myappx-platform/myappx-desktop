@@ -115,6 +115,20 @@ describe('page companion host source', () => {
         expect(source).not.toContain("'.z-listbox, .z-grid'");
     });
 
+    it('reads a Listbox cell, not only a Grid cell', () => {
+        if (!source) {
+            return;
+        }
+
+        // The extract looked for `.z-cell, td`. A ZK Listbox renders `.z-listcell`, so every row
+        // came back with no cells and receiptRows dropped the whole table -- an empty receipt on the
+        // container most Info Windows use.
+        expect(source).toContain('RECEIPT_CELL_SELECTOR');
+        expect(source).toContain('.z-listcell');
+        // A Grid cell is `td.z-cell`; taking both at once prints every cell twice.
+        expect(source).not.toContain("'.z-cell, td'");
+    });
+
     it('imports every settle constant it uses', () => {
         if (!source) {
             return;

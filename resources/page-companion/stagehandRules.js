@@ -41,6 +41,18 @@ const RECEIPT_ROW_SELECTOR = '.z-listitem, .z-row';
 const RECEIPT_GRID_SELECTOR = '.z-listbox, .z-grid';
 
 /**
+ * The elements that hold one cell's text, most specific first.
+ *
+ * A Listbox row is made of `.z-listcell` children; a Grid row is a `tr.z-row` whose cells are
+ * `td.z-cell`. Matching both `.z-cell` and `td` would take each Grid cell twice and print its text
+ * twice, so the plain `td` is only used when no ZK cell class is present (a plain table).
+ *
+ * Both strings travel into the page: the extract picks the first that matches anything.
+ */
+const RECEIPT_CELL_SELECTOR = '.z-listcell, .z-cell';
+const RECEIPT_PLAIN_CELL_SELECTOR = 'td';
+
+/**
  * How long the receipt waits for the grid to stop changing after the last act.
  *
  * A ZK button returns before the server pushes the redrawn table, so the rows are still the old
@@ -646,9 +658,9 @@ function receiptRows(grids, limit = 20) {
             if (!row || row.hasEditor) {
                 continue;
             }
-            const cells = (Array.isArray(row.cells) ? row.cells : [])
-                .map((cell) => String(cell == null ? '' : cell).replace(/\s+/g, ' ').trim())
-                .filter((cell) => cell.length > 0);
+            const cells = (Array.isArray(row.cells) ? row.cells : []).
+                map((cell) => String(cell == null ? '' : cell).replace(/\s+/g, ' ').trim()).
+                filter((cell) => cell.length > 0);
             if (cells.length === 0) {
                 continue;
             }
@@ -730,7 +742,9 @@ module.exports = {
     METHODS,
     GRID_SETTLE_MS,
     GRID_SETTLE_POLL_MS,
+    RECEIPT_CELL_SELECTOR,
     RECEIPT_GRID_SELECTOR,
+    RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
