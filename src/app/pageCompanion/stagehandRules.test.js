@@ -13,6 +13,8 @@ const {
     pickWebuiPage,
     receiptSelector,
     receiptRows,
+    receiptTable,
+    receiptTableOf,
     receiptTitle,
     gridSettleDecision,
     isDataRow,
@@ -357,6 +359,69 @@ describe('stagehand host rules', () => {
         expect(receiptRows([{rows: [{hasEditor: false, cells: ['', '  ', 'HQ']}]}])).toEqual(['HQ']);
         expect(receiptRows([])).toEqual([]);
         expect(receiptRows(null)).toEqual([]);
+    });
+
+    it('keeps a cell in place instead of closing the gap it left', () => {
+        // The material-transactions grid has fourteen columns and four of them are empty on most
+        // rows. Dropping the empty ones moved the transaction type and the quantity under the wrong
+        // heading, so the printed line no longer matched the header and the panel could not total
+        // anything. The line may still be compact, but the aligned row must not be.
+        const table = receiptTable([{
+            columns: ['', '', '组织', '库位', '收发日期', '物料', '物料属性', '事务类型', '异动数量'],
+            rows: [{
+                hasEditor: false,
+                cells: ['', '', 'HQ', 'Default Store Locator', '2004-08-13', 'Oak_Oak Tree', '', '存货移入 +', '4'],
+            }],
+        }]);
+        expect(table.columns).toHaveLength(9);
+        expect(table.rows[0]).toEqual(['', '', 'HQ', 'Default Store Locator', '2004-08-13', 'Oak_Oak Tree', '', '存货移入 +', '4']);
+        expect(table.rows[0][8]).toBe('4');
+        // The printed line stays compact: a run of separators reads as noise, not as a column.
+        expect(table.lines[0]).toBe('HQ | Default Store Locator | 2004-08-13 | Oak_Oak Tree | 存货移入 + | 4');
+    });
+
+    it('reads the table with a header, not the filter panel beside it', () => {
+        // The filter panel above the grid is a `.z-grid` as well: one pseudo-row of labels and a
+        // calendar, no `.z-columns`. Counting rows would pick the real table by luck; the header is
+        // what proves which one is the result.
+        const panel = {
+            rows: [{hasEditor: false, cells: ['组织', '起始日期', '12月 2026周一周二周三']}],
+        };
+        const table = {
+            columns: ['组织', '物料', '异动数量'],
+            rows: [
+                {hasEditor: false, cells: ['HQ', 'Oak_Oak Tree', '4']},
+                {hasEditor: false, cells: ['HQ', 'Azalea Bush', '-4']},
+            ],
+        };
+        expect(receiptTableOf([panel, table])).toBe(table);
+        expect(receiptTableOf([panel])).toBeNull();
+        const read = receiptTable([panel, table]);
+        expect(read.columns).toEqual(['组织', '物料', '异动数量']);
+        expect(read.rows).toHaveLength(2);
+        // The panel's calendar row must not be counted as a result.
+        expect(read.lines.some((line) => line.includes('周一周二'))).toBe(false);
+    });
+
+    it('pads a short row so the columns after it keep their place', () => {
+        const read = receiptTable([{
+            columns: ['组织', '物料', '异动数量', '事务类型'],
+            rows: [{hasEditor: false, cells: ['HQ', 'Oak_Oak Tree', '4']}],
+        }]);
+        expect(read.rows[0]).toHaveLength(4);
+        expect(read.rows[0][3]).toBe('');
+    });
+
+    it('still reads a grid that carries no header the old way', () => {
+        // A companion older than the header read sends no columns. The receipt must not go empty
+        // there: it falls back to scanning every grid, which is what it always did.
+        const read = receiptTable([
+            {rows: [{hasEditor: true, cells: ['Location', 'Material']}]},
+            {rows: [{hasEditor: false, cells: ['HQ', 'Oak_Oak Tree']}]},
+        ]);
+        expect(read.columns).toEqual([]);
+        expect(read.lines).toEqual(['HQ | Oak_Oak Tree']);
+        expect(read.rows).toEqual([['HQ', 'Oak_Oak Tree']]);
     });
 
     it('does not treat the old rows as a settled grid', () => {

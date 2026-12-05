@@ -23,6 +23,7 @@ import {
     PAGE_STEP_SECONDS,
     RECEIPT_BUSY_SELECTOR,
     RECEIPT_CELL_SELECTOR,
+    RECEIPT_COLUMN_SELECTOR,
     RECEIPT_GRID_SELECTOR,
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
@@ -30,7 +31,7 @@ import {
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
-    receiptRows,
+    receiptTable,
     receiptTitle,
     recordedMethod,
     scopeSelector,
@@ -409,18 +410,24 @@ async function readReceipt(page, token) {
         const tabEl = tabbox ? tabbox.querySelector('.z-tabs .z-tab-selected .z-tab-text') : null;
 
         // Raw facts only: which rows carry editors, and what each cell says. The rules that decide
-        // what counts as a data row live in receiptRows, where they can be tested without a DOM.
+        // what counts as a data row live in receiptTable, where they can be tested without a DOM.
         // One selector per element the two ZK containers actually render. A Listbox row holds
         // `.z-listcell` children, a Grid row holds `.z-cell`. Without the listcell half a Listbox
-        // reported every row with no cells, and receiptRows then dropped all of them -- an empty
+        // reported every row with no cells, and receiptTable then dropped all of them -- an empty
         // receipt on exactly the container most Info Windows use. `td` is the fallback for a plain
         // table, and is only consulted when neither ZK class matched: a Grid cell is `td.z-cell`,
         // so listing both at once would print every Grid cell twice.
         //
         // Hidden tabs stay in the document with `display: none`. Taking every row in the window
         // filled the receipt with the tab that is not on screen, often before the visible one.
+        //
+        // The header is read too. The panel summarises the table by column name, and a name is
+        // the only thing that says which of the fourteen cells is the quantity. A filter panel has
+        // no `.z-columns`, so this also tells the two grids apart without counting rows.
         const grids = Array.from(active.querySelectorAll(sel.grids)).filter(visible).map((grid) => ({
             listbox: Boolean(grid.matches && grid.matches('.z-listbox')),
+            columns: Array.from(grid.querySelectorAll(sel.columns)).filter(visible).
+                map((cell) => cell.textContent || ''),
             rows: Array.from(grid.querySelectorAll(sel.rows)).filter(visible).map((row) => {
                 let cells = Array.from(row.querySelectorAll(sel.cells));
                 if (cells.length === 0) {
@@ -443,14 +450,22 @@ async function readReceipt(page, token) {
         rows: RECEIPT_ROW_SELECTOR,
         cells: RECEIPT_CELL_SELECTOR,
         plainCells: RECEIPT_PLAIN_CELL_SELECTOR,
+        columns: RECEIPT_COLUMN_SELECTOR,
         editor: ROW_EDITOR_SELECTOR,
     });
     if (!facts) {
-        return {title: '', text: '', settled};
+        return {title: '', text: '', columns: [], rows: [], settled};
     }
+    const table = receiptTable(facts.grids);
     return {
         title: receiptTitle(facts),
-        text: receiptRows(facts.grids).join('\n'),
+        // The printed lines stay for a reader that does not know the structured fields.
+        text: table.lines.join('\n'),
+        columns: table.columns,
+        rows: table.rows,
+        // How many data rows the page held, not how many fitted on the card. The panel reports the
+        // same number the grid's own counter shows, and says when it is showing only some of them.
+        rowCount: table.totalRows,
         settled,
     };
 }
@@ -1228,6 +1243,14 @@ async function run(params) {
                 steps,
                 title: receipt.title || '',
                 text: receipt.text || '',
+                // The header and the aligned cells travel too: the panel summarises by column
+                // name (which column is the quantity, which is the transaction type), and a
+                // printed line has already lost that. `text` stays for a reader that only knows it.
+                columns: Array.isArray(receipt.columns) ? receipt.columns : [],
+                rows: Array.isArray(receipt.rows) ? receipt.rows : [],
+                // The grid's own count, which can exceed the rows sent here. A summary that called
+                // twenty rows "the result" of a twenty-eight-row grid would be wrong.
+                rowCount: Number.isFinite(receipt.rowCount) ? receipt.rowCount : 0,
                 // The grid was still changing when the budget ran out: the rows below are what the
                 // page showed at that moment, not a settled table. Worth saying, because the caller
                 // otherwise cannot tell this from a complete read.

@@ -83,11 +83,16 @@ describe('page companion host source', () => {
 
         // The old extract searched the whole window for `.z-grid .z-row` and kept text under 180
         // characters, which reported the filter labels and the calendar popup of a date field as
-        // result rows and dropped the data. The rule now lives in a tested function.
-        expect(source).toContain('receiptRows(');
-        expect(source).toContain('receiptTitle(');
+        // result rows and dropped the data. The rule now lives in a tested function, and the
+        // receipt reads the table through it: header, aligned cells, and the printed lines.
+        //
+        // The behaviour of that function is pinned in stagehandRules.test.js. What is checked here
+        // is only the wiring, so a rename does not fail this file while the behaviour stays right:
+        // the host reads the receipt through the rule, and the header is part of what it collects.
+        expect(source).toContain('receiptTable(');
         expect(source).not.toContain('text.length < 180');
         expect(source).toContain('waitForGridSettled(');
+        expect(source).toContain('RECEIPT_COLUMN_SELECTOR');
     });
 
     it('reports step progress as a notification the client can ignore', () => {
@@ -121,7 +126,7 @@ describe('page companion host source', () => {
         }
 
         // The extract looked for `.z-cell, td`. A ZK Listbox renders `.z-listcell`, so every row
-        // came back with no cells and receiptRows dropped the whole table -- an empty receipt on the
+        // came back with no cells and receiptTable dropped the whole table -- an empty receipt on the
         // container most Info Windows use.
         expect(source).toContain('RECEIPT_CELL_SELECTOR');
         expect(source).toContain('.z-listcell');
@@ -242,6 +247,32 @@ describe('page companion host source', () => {
 
         const missing = [...seen].filter((name) => !builder.includes(`resources/page-companion/${name}`));
         expect(missing).toEqual([]);
+    });
+
+    it('imports only the receipt helpers it calls', () => {
+        if (!source) {
+            return;
+        }
+
+        // A name imported and never called reads as "the host uses this", and the two that were left
+        // over from the split (receiptRows, receiptTableOf) survived a rename and a review that way.
+        // Comments name them too, so only the code outside the import block and comments counts.
+        const importEnd = source.indexOf("} from './stagehandRules.js'");
+        if (importEnd < 0) {
+            throw new Error('stagehand-host.mjs no longer imports stagehandRules.js');
+        }
+        const importStart = source.lastIndexOf('import {', importEnd);
+        const imported = source
+            .slice(importStart + 'import {'.length, importEnd)
+            .split(',')
+            .map((name) => name.replace(/\/\/.*$/gm, '').trim())
+            .filter(Boolean);
+        const body = source
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/.*$/gm, '')
+            .replace(source.slice(importStart, importEnd + "} from './stagehandRules.js'".length), '');
+        const unused = imported.filter((name) => !new RegExp(`\\b${name}\\b`).test(body));
+        expect(unused).toEqual([]);
     });
 });
 

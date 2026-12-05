@@ -45,17 +45,19 @@ const {
     // eslint-disable-next-line import/no-commonjs
 } = require('./stagehandSettle.js');
 
-/**
- * The elements that hold one cell's text, most specific first.
- *
- * A Listbox row is made of `.z-listcell` children; a Grid row is a `tr.z-row` whose cells are
- * `td.z-cell`. Matching both `.z-cell` and `td` would take each Grid cell twice and print its text
- * twice, so the plain `td` is only used when no ZK cell class is present (a plain table).
- *
- * Both strings travel into the page: the extract picks the first that matches anything.
- */
-const RECEIPT_CELL_SELECTOR = '.z-listcell, .z-cell';
-const RECEIPT_PLAIN_CELL_SELECTOR = 'td';
+// The receipt rules live in their own module: which grid is the result, and the cells in columns.
+// Re-exported here so the host keeps one import block and an older reader keeps working.
+const {
+    RECEIPT_CELL_SELECTOR,
+    RECEIPT_COLUMN_SELECTOR,
+    RECEIPT_PLAIN_CELL_SELECTOR,
+    receiptRows,
+    receiptSelector,
+    receiptTable,
+    receiptTableOf,
+    receiptTitle,
+    // eslint-disable-next-line import/no-commonjs
+} = require('./stagehandReceipt.js');
 
 function isShell(url) {
     const lower = (url || '').toLowerCase();
@@ -610,83 +612,6 @@ function pickTargetWindow(windows) {
     return best;
 }
 
-/** Receipt root for this round only. An empty token matches nothing. */
-function receiptSelector(token) {
-    const safe = String(token || '').replace(/[^A-Za-z0-9_-]/g, '');
-    if (!safe) {
-        return '';
-    }
-    return `[data-myappx-active="${safe}"]`;
-}
-
-/**
- * The receipt rows to show under "the page ran to the end".
- *
- * The first version searched the whole marked window for `.z-grid .z-row` and kept whatever text
- * was shorter than 180 characters. On a form that has a filter area, that matched the filter rows
- * and the popup calendar of a date field, and dropped the data rows for being too long — so a
- * successful replay reported "Location Material End Date December 2026 Monday Tuesday …" instead
- * of the grid.
- *
- * The rules, in the order they are applied:
- *
- * - Only inside a listbox or grid. The page hands over visible containers only, so a tab ZK left
- *   in the document with `display: none` is already gone.
- * - A grid row that contains an editor is a filter row, not data. A listbox row is kept even
- *   when it contains one: iDempiere renders every Yes-No cell as a checkbox, including read-only
- *   ones, and dropping those rows emptied the receipt of any list that has an Active column.
- * - A calendar popup is not a grid at all; it never arrives here.
- * - Each cell is trimmed on its own, and a row is kept even when it is long. Dropping long rows
- *   was what removed the real data in the first place.
- *
- * @param {Array<{listbox?: boolean, rows?: Array<{cells?: string[], hasEditor?: boolean}>}>} grids
- *        grids found in the window
- * @param {number} [limit] most rows to keep, default 20
- * @returns {string[]} one line per data row, cells separated by a bar
- */
-function receiptRows(grids, limit = 20) {
-    const list = Array.isArray(grids) ? grids : [];
-    const keep = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 20;
-    const rows = [];
-    for (const grid of list) {
-        const listbox = Boolean(grid && grid.listbox);
-        const cellsOf = Array.isArray(grid && grid.rows) ? grid.rows : [];
-        for (const row of cellsOf) {
-            if (!isDataRow(row, listbox)) {
-                continue;
-            }
-            const cells = (Array.isArray(row.cells) ? row.cells : []).
-                map((cell) => String(cell == null ? '' : cell).replace(/\s+/g, ' ').trim()).
-                filter((cell) => cell.length > 0);
-            if (cells.length === 0) {
-                continue;
-            }
-            rows.push(cells.join(' | '));
-            if (rows.length >= keep) {
-                return rows;
-            }
-        }
-    }
-    return rows;
-}
-
-/**
- * The caption to show above the rows, falling back to the selected tab's label.
- *
- * A tab panel has no window caption, and the operator reads the tab name, so the receipt uses the
- * same rule {@code activeWindow} uses when it marks the surface.
- *
- * @param {{caption?: string, tab?: string}} facts what the page reported for the marked root
- * @returns {string} the caption, the tab label, or ''
- */
-function receiptTitle(facts) {
-    const caption = String((facts && facts.caption) || '').replace(/\s+/g, ' ').trim();
-    if (caption) {
-        return caption;
-    }
-    return String((facts && facts.tab) || '').replace(/\s+/g, ' ').trim();
-}
-
 /**
  * Whether the samples taken since the last click show a grid that has finished redrawing.
  *
@@ -750,6 +675,7 @@ module.exports = {
     GRID_SETTLE_QUIET_MS,
     RECEIPT_BUSY_SELECTOR,
     RECEIPT_CELL_SELECTOR,
+    RECEIPT_COLUMN_SELECTOR,
     RECEIPT_GRID_SELECTOR,
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
@@ -775,6 +701,8 @@ module.exports = {
     pickWebuiPage,
     receiptSelector,
     receiptRows,
+    receiptTable,
+    receiptTableOf,
     receiptTitle,
     gridSettleDecision,
     recordedMethod,
