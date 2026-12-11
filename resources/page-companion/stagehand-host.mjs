@@ -1375,8 +1375,9 @@ async function readOptions(page) {
  * Press the option row the reader chose.
  * <p>
  * The row is re-read rather than trusted: ZK may re-render the popup between the look and this
- * press, and pressing by position alone would then choose a neighbour. The expected text is
- * checked first at that index, then anywhere in the list, so a shifted row is still the right one.
+ * press, and pressing by position alone would then choose a neighbour. The row at the index is used
+ * when it still holds the wanted text, otherwise the first row that does — the same folding the
+ * reader used, so case and spacing cannot make a legitimate row look wrong.
  *
  * @returns {Promise<boolean>} true when a row was pressed
  */
@@ -1384,10 +1385,11 @@ async function pressOption(page, index, expectedText) {
     try {
         return await page.evaluate((payload) => {
             const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
-            const same = (el) => String(el.textContent || '').replace(/\s+/g, ' ').trim() === payload.text;
+            const flat = (el) => String(el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const want = String(payload.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
             const rows = Array.from(document.querySelectorAll(payload.selector)).filter(laid);
-            const at = rows[payload.index] && same(rows[payload.index]) ? rows[payload.index] : null;
-            const row = at || rows.find(same);
+            const at = rows[payload.index] && flat(rows[payload.index]) === want ? rows[payload.index] : null;
+            const row = at || rows.find((el) => flat(el) === want);
             if (!row) {
                 return false;
             }
