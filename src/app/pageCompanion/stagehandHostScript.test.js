@@ -150,18 +150,43 @@ describe('page companion host source', () => {
         expect(source).toContain('const ownerOf = (option) =>');
     });
 
-    it('closes a popup it could not choose from, and polls for the rows', () => {
+    it('closes a popup it could not choose from, and waits for the rows in the page', () => {
         if (!source) {
             return;
         }
 
         // A popup left open is position:absolute on body at the highest z-index: it covers the next
-        // step's target, and that click lands on the popup instead of the control. The rows are
-        // polled rather than slept for, because a fixed wait is either too short or wasted.
+        // step's target, and that click lands on the popup instead of the control.
         expect(source).toContain('async function closePopup(');
-        expect(source).toContain('SELECT_POPUP_POLL_MS');
+
+        // ZK closes a popup on `onFloatUp`, fired from the document mousedown/mouseup path, and
+        // `HTMLElement.click()` dispatches neither. The widget's own `close()` is the only call that
+        // always works, so it is what the fallback uses now.
+        expect(source).not.toContain('body.click()');
+        expect(source).toContain('combo.close({sendOnOpen: true})');
+
+        // Two budgets, two different waits: the popup appearing, and its rows holding still.
+        expect(source).toContain('SELECT_POPUP_OPEN_MS');
+        expect(source).toContain('SELECT_POPUP_SETTLE_MS');
         expect(source).toContain('SELECT_POPUP_INTERVAL_MS');
+        expect(source).not.toContain('SELECT_POPUP_POLL_MS');
         expect(source).not.toContain('SELECT_POPUP_WAIT_MS');
+    });
+
+    it('keeps "the dropdown did not open" apart from "no such option"', () => {
+        if (!source) {
+            return;
+        }
+
+        // `ComboWidget._doBtnClick` returns at once when the button is not visible, which is what a
+        // read-only field renders: the press succeeds at the DOM level and opens nothing. Reporting
+        // that as a missing option sends the operator to re-record a template whose steps are fine.
+        expect(source).toContain("'not-open'");
+        expect(source).toContain('async function openDropdown(');
+        // The popup's own node is the signal, because `aria-expanded` is rendered once as "false"
+        // and never updated by ZK.
+        expect(source).toContain('aria-owns');
+        expect(source).toContain("getComputedStyle(popup)");
     });
 
     it('names a combobox by its title, not by the options it contains', () => {

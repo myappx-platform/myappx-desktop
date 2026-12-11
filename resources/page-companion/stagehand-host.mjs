@@ -186,14 +186,26 @@ const REPLAY_SESSION_IDLE_MS = 5 * 60 * 1000;
 let replaySession = null;
 
 /**
- * How long to wait for a combobox's option list, and how often to look.
+ * How long to wait for a combobox's option list to appear, and how often to look.
  *
  * ZK builds the list on the client from the widget's own item data, so there is no request to wait
- * on: the rows are simply there a frame or two after the press. Polling covers a slow machine
- * without making a fast one wait, and the budget is small enough to stay well inside a step's
- * twenty seconds even when an option never appears.
+ * on: the popup is there a frame or two after the press. Polling covers a slow machine without
+ * making a fast one wait, and the budget is small enough to stay well inside a step's twenty
+ * seconds even when the popup never opens at all.
  */
-const SELECT_POPUP_POLL_MS = 1200;
+const SELECT_POPUP_OPEN_MS = 1200;
+
+/**
+ * How long the option rows have to keep the same text before they are read.
+ *
+ * A plain combobox renders all its rows at once, so this returns on the first stable look. A
+ * filter-style dropdown redraws as the user types: it shows the old rows first, and reading those
+ * would look like "the option is not there" while the new list was still on its way. One quiet
+ * interval is what separates "these are the rows" from "these are last frame's rows".
+ */
+const SELECT_POPUP_SETTLE_MS = 2500;
+
+/** How often either wait above looks at the page. */
 const SELECT_POPUP_INTERVAL_MS = 50;
 
 /**
@@ -1335,35 +1347,73 @@ async function observe(params) {
 }
 
 /**
- * Read the option rows a dropdown has rendered, as visible text in document order.
+ * Read the option rows a dropdown has rendered, in document order.
  * <p>
  * A row ZK has not laid out is not on screen: a closed popup keeps its rows in the DOM with
  * `display:none`, and pressing one of those would choose nothing.
  * <p>
- * The rows appear a frame or two after the press that opens the popup and there is no request to
- * wait on, so the wait happens inside the page and the caller pays one round trip instead of
- * polling from here. A fixed sleep would be too short on a slow machine and wasted on a fast one.
+ * The label and the whole row text are read apart. A ZK item renders `.z-comboitem-text` for its
+ * label and `.z-comboitem-content` for a description beside it, so `textContent` alone is both
+ * together — and a step recorded as `HQ Transit` must match that row without also matching
+ * `HQ Transit Depot`.
+ * <p>
+ * Two waits happen inside the page, so the caller pays one round trip instead of polling from here:
+ * first for any row to appear (the popup is built on the client from the widget's own item data),
+ * then for the rows to stop changing. The second matters on a filter-style dropdown, which shows
+ * the previous rows first — reading those would look like "the option is not there" while the real
+ * list was still arriving.
  */
 async function readOptions(page) {
     try {
         return await page.evaluate((payload) => {
+            const flat = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
             const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
-            const texts = () => Array.from(document.querySelectorAll(payload.selector)).filter(laid).map((el) => String(el.textContent || '').replace(/\s+/g, ' ').trim());
-            const deadline = Date.now() + payload.budget;
+            const rows = () => Array.from(document.querySelectorAll(payload.selector)).filter(laid).map((row) => {
+                const label = row.querySelector('.z-comboitem-text');
+                return {
+                    label: flat(label ? label.textContent : row.textContent),
+                    full: flat(row.textContent),
+                };
+            });
+            const signature = (list) => list.map((each) => `${each.label}\u0000${each.full}`).join('\u0001');
             const later = (ms) => new Promise((resolve) => {
                 setTimeout(resolve, ms);
             });
-            const look = () => {
-                const found = texts();
+
+            const waitForRows = (deadline) => {
+                const found = rows();
                 if (found.length > 0 || Date.now() >= deadline) {
                     return Promise.resolve(found);
                 }
-                return later(payload.interval).then(look);
+                return later(payload.interval).then(() => waitForRows(deadline));
             };
-            return look();
+            const waitForStill = (list, deadline) => {
+                const settled = signature(list);
+                const tick = (current) => {
+                    if (Date.now() >= deadline) {
+                        return Promise.resolve(current);
+                    }
+                    return later(payload.interval).then(() => {
+                        const next = rows();
+                        return signature(next) === settled ? next : waitForStill(next, deadline);
+                    });
+                };
+                return tick(list);
+            };
+
+            const openDeadline = Date.now() + payload.openBudget;
+            return waitForRows(openDeadline).then((found) => {
+                // A popup that never opened has no rows to settle; returning the empty list keeps
+                // the caller's "not open" decision separate from "no such option".
+                if (found.length === 0) {
+                    return found;
+                }
+                return waitForStill(found, Date.now() + payload.settleBudget);
+            });
         }, {
             selector: OPTION_ROW_SELECTOR,
-            budget: SELECT_POPUP_POLL_MS,
+            openBudget: SELECT_POPUP_OPEN_MS,
+            settleBudget: SELECT_POPUP_SETTLE_MS,
             interval: SELECT_POPUP_INTERVAL_MS,
         });
     } catch {
@@ -1375,27 +1425,45 @@ async function readOptions(page) {
  * Press the option row the reader chose.
  * <p>
  * The row is re-read rather than trusted: ZK may re-render the popup between the look and this
- * press, and pressing by position alone would then choose a neighbour. The row at the index is used
- * when it still holds the wanted text, otherwise the first row that does — the same folding the
- * reader used, so case and spacing cannot make a legitimate row look wrong.
+ * press, and pressing by position alone would then choose a neighbour. The row at the index wins
+ * when it still carries the same label (or the same whole text), otherwise the first row that does.
+ * Matching on both texts is what the reader used, so a row whose description differs cannot be
+ * confused with its neighbour.
  *
+ * @param {{label?: string, full?: string}} chosen the row the reader picked
  * @returns {Promise<boolean>} true when a row was pressed
  */
-async function pressOption(page, index, expectedText) {
+async function pressOption(page, index, chosen) {
     try {
         return await page.evaluate((payload) => {
+            const flat = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim().toLowerCase();
             const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
-            const flat = (el) => String(el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-            const want = String(payload.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const textsOf = (row) => {
+                const label = row.querySelector('.z-comboitem-text');
+                return {
+                    label: flat(label ? label.textContent : row.textContent),
+                    full: flat(row.textContent),
+                };
+            };
+            const wantLabel = flat(payload.chosen.label);
+            let whole = payload.chosen.full;
+            if (whole === undefined || whole === null) {
+                whole = payload.chosen.label;
+            }
+            const wantFull = flat(whole);
+            const matches = (row) => {
+                const texts = textsOf(row);
+                return (wantLabel && texts.label === wantLabel) || (wantFull && texts.full === wantFull);
+            };
             const rows = Array.from(document.querySelectorAll(payload.selector)).filter(laid);
-            const at = rows[payload.index] && flat(rows[payload.index]) === want ? rows[payload.index] : null;
-            const row = at || rows.find((el) => flat(el) === want);
+            const at = rows[payload.index] && matches(rows[payload.index]) ? rows[payload.index] : null;
+            const row = at || rows.find(matches);
             if (!row) {
                 return false;
             }
             row.click();
             return true;
-        }, {selector: OPTION_ROW_SELECTOR, index, text: String(expectedText || '')});
+        }, {selector: OPTION_ROW_SELECTOR, index, chosen: chosen || {}});
     } catch {
         return false;
     }
@@ -1404,26 +1472,121 @@ async function pressOption(page, index, expectedText) {
 /**
  * Close an open dropdown.
  * <p>
- * A popup that is left open is `position:absolute` on `body` at the highest z-index, so it covers
- * the next step's target and that click lands on the popup instead of the control — the run then
- * reports a selector that cannot be found while the page looks fine. Escape is what ZK's own
- * `escPressed_` closes with; the body click covers the case where focus is not in the widget.
+ * A popup left open is `position:absolute` on `body` at the highest z-index, so it covers the next
+ * step's target: that click lands on the popup instead of the control, and the run reports a
+ * selector that cannot be found while the page looks fine.
+ * <p>
+ * Escape is tried first because it is the keystroke a person would use, but it only works when the
+ * keydown resolves to the combobox: `ComboWidget._doKeyDown` closes on ESC only if it is open and
+ * the event reached it, and the marked node may be the `<a tabindex="-1">` button, which is not
+ * focusable. A synthetic click on the body does not help either — ZK closes on `onFloatUp`, fired
+ * from the document `mousedown`/`mouseup` path, and a scripted `click()` dispatches neither. So the
+ * widget's own `close()` is the fallback, and it is the only one that always works.
  */
-async function closePopup(page) {
+async function closePopup(page, wrapperSelector) {
     try {
         await page.keyPress('Escape');
     } catch {
-        // A closed page or a frame without focus: the click below still closes the popup.
+        // A closed page or a frame without focus: the widget close below still covers it.
     }
     try {
-        await page.evaluate(() => {
-            const body = document.body;
-            if (body && typeof body.click === 'function') {
-                body.click();
+        await page.evaluate((selector) => {
+            const marked = document.querySelector('[data-myappx-target="1"]');
+            const root = (marked && marked.closest && marked.closest(selector)) || marked;
+            const api = typeof window !== 'undefined' && window.zk ? window.zk.Widget : null;
+            if (!root || !api || typeof api.$ !== 'function') {
+                return false;
             }
-        });
+            const widget = api.$(root.querySelector('[instanceName]') || root);
+            if (!widget) {
+                return false;
+            }
+
+            // An item row belongs to its combobox; the marked node is the field itself.
+            const combo = typeof widget.isOpen === 'function' ? widget : widget.parent;
+            if (!combo || typeof combo.close !== 'function') {
+                return false;
+            }
+            if (typeof combo.isOpen === 'function' && !combo.isOpen()) {
+                return true;
+            }
+            combo.close({sendOnOpen: true});
+            return true;
+        }, wrapperSelector);
     } catch {
         // Nothing left to close on a page that is going away.
+    }
+}
+
+/**
+ * Press the combobox open, and wait inside the page until its popup is on screen.
+ * <p>
+ * The popup node is `<uuid>-pp` and the wrapper points at it with `aria-owns`, so the check is plain
+ * DOM rather than a widget read; `display:none` is what ZK sets while it is closed. Polling inside
+ * the page keeps this to one round trip.
+ * <p>
+ * The wait is not a formality. `ComboWidget._doBtnClick` returns immediately when the button is not
+ * visible, which is what a read-only or disabled field renders, so the press can succeed at the DOM
+ * level and still open nothing. Reporting that as "the dropdown has no such option" would send the
+ * operator to re-record a template whose steps were fine.
+ *
+ * @returns {Promise<'missing'|'native'|'opened'|'not-open'>}
+ */
+async function openDropdown(page) {
+    try {
+        return await page.evaluate((payload) => {
+            const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
+            const target = document.querySelector('[data-myappx-target="1"]');
+            if (!target || !laid(target)) {
+                return 'missing';
+            }
+
+            // The marked node may be the wrapper, the input, or the button: the selector the step
+            // froze names whichever carried `instanceName`, and ZK puts it on different nodes.
+            const wrapper = (target.closest && target.closest(payload.combo)) || target;
+            let native = null;
+            if (target.matches && target.matches('select')) {
+                native = target;
+            } else if (target.querySelector) {
+                native = target.querySelector('select');
+            }
+            if (native) {
+                return 'native';
+            }
+            const button = wrapper.querySelector ? wrapper.querySelector(payload.button) : null;
+            (button || wrapper).click();
+
+            const owns = String(wrapper.getAttribute('aria-owns') || '').trim();
+            const popup = owns ? document.getElementById(owns) : null;
+            const open = () => {
+                if (!popup) {
+                    return false;
+                }
+                const style = window.getComputedStyle(popup);
+                return style.display !== 'none' && style.visibility !== 'hidden' && laid(popup);
+            };
+            const later = (ms) => new Promise((resolve) => {
+                setTimeout(resolve, ms);
+            });
+            const deadline = Date.now() + payload.budget;
+            const poll = () => {
+                if (open()) {
+                    return Promise.resolve('opened');
+                }
+                if (Date.now() >= deadline) {
+                    return Promise.resolve('not-open');
+                }
+                return later(payload.interval).then(poll);
+            };
+            return poll();
+        }, {
+            combo: '.z-combobox, .z-bandbox',
+            button: '.z-combobox-button, .z-bandbox-button',
+            budget: SELECT_POPUP_OPEN_MS,
+            interval: SELECT_POPUP_INTERVAL_MS,
+        });
+    } catch {
+        return 'not-open';
     }
 }
 
@@ -1436,36 +1599,26 @@ async function closePopup(page) {
  * failure this step exists to avoid. The popup's own rows are pressed instead, so the server
  * receives the select event it expects.
  * <p>
- * The popup renders after the press that opens it and there is no request to wait on, so the rows
- * are polled rather than slept for: a fixed wait is either too short on a slow machine or wasted on
- * a fast one.
+ * Four outcomes, kept apart because they need different sentences on the card: the control is not
+ * there, the popup would not open, the option is not in the list, or the choice was made.
  *
- * @returns {Promise<'ok'|'missing'|'no-option'>}
+ * @returns {Promise<'ok'|'missing'|'not-open'|'no-option'>}
  */
 async function chooseOption(page, value) {
+    const combo = '.z-combobox, .z-bandbox';
     const wanted = String(value || '').trim();
     if (!wanted) {
         return 'no-option';
     }
-    const opened = await page.evaluate((payload) => {
-        const target = document.querySelector('[data-myappx-target="1"]');
-        if (!target || (target.getClientRects && target.getClientRects().length === 0)) {
-            return 'missing';
-        }
-
-        // The marked node may be the wrapper, the input, or the button: the selector the step froze
-        // names whichever carried `instanceName`, and ZK puts it on different nodes per render.
-        const wrapper = (target.closest && target.closest(payload.combo)) || target;
-        const native = (target.matches && target.matches('select')) ? target : target.querySelector('select');
-        if (native) {
-            return 'native';
-        }
-        const button = wrapper.querySelector ? wrapper.querySelector('.z-combobox-button, .z-bandbox-button') : null;
-        (button || wrapper).click();
-        return 'opened';
-    }, {combo: '.z-combobox, .z-bandbox'});
+    const opened = await openDropdown(page);
     if (opened === 'missing') {
         return 'missing';
+    }
+    if (opened === 'not-open') {
+        // Nothing should be open, but a popup that appeared just after the budget would still be
+        // sitting on top of the next step's target. Closing unconditionally is cheap and covers it.
+        await closePopup(page, combo);
+        return 'not-open';
     }
     if (opened === 'native') {
         const options = await page.evaluate(() => {
@@ -1489,7 +1642,7 @@ async function chooseOption(page, value) {
     const rows = await readOptions(page);
     const index = pickOption(rows, wanted);
     if (index < 0 || !await pressOption(page, index, rows[index])) {
-        await closePopup(page);
+        await closePopup(page, combo);
         return 'no-option';
     }
     return 'ok';
@@ -1660,16 +1813,22 @@ async function run(params) {
                         continue;
                     }
 
-                    // Two different refusals, and the card shows them differently: a dropdown that
-                    // no longer lists the recorded option means the template is stale (re-record),
-                    // while a control the window does not have is the same class of miss as a
-                    // selector that no longer resolves.
-                    const missingOption = chosen === 'no-option';
-                    const message = missingOption ?
-                        `the dropdown has no option ${filled}` :
-                        'the step points at a control this window does not have';
-                    steps.push({seq, ok: false, description: action.description || '', error: message});
-                    return {ok: false, error: missingOption ? 'no-option' : message, message, steps};
+                    // Each refusal gets its own code and sentence, because the operator's next move
+                    // differs. A popup that would not open is usually a read-only or disabled field,
+                    // so re-recording will not help. A value the list no longer offers means the
+                    // template is stale. A control the window does not have is the same class of miss
+                    // as a selector that no longer resolves.
+                    let refusalCode = 'selector not found';
+                    let refusalText = 'the step points at a control this window does not have';
+                    if (chosen === 'no-option') {
+                        refusalCode = 'no-option';
+                        refusalText = `the dropdown has no option ${filled}`;
+                    } else if (chosen === 'not-open') {
+                        refusalCode = 'not-open';
+                        refusalText = 'the dropdown did not open; the field may be read-only';
+                    }
+                    steps.push({seq, ok: false, description: action.description || '', error: refusalText});
+                    return {ok: false, error: refusalCode, message: refusalText, steps};
                 }
                 result = await stagehand.act({
                     description: action.description || '',
