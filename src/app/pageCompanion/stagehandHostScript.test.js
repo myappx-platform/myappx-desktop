@@ -183,10 +183,23 @@ describe('page companion host source', () => {
         // that as a missing option sends the operator to re-record a template whose steps are fine.
         expect(source).toContain("'not-open'");
         expect(source).toContain('async function openDropdown(');
+
         // The popup's own node is the signal, because `aria-expanded` is rendered once as "false"
         // and never updated by ZK.
         expect(source).toContain('aria-owns');
-        expect(source).toContain("getComputedStyle(popup)");
+        expect(source).toContain('getComputedStyle(popup)');
+    });
+
+    it('leaves a disabled option out of the list it reads', () => {
+        if (!source) {
+            return;
+        }
+
+        // `Comboitem.doClick_` starts with `if (!this._disabled)`, so pressing a disabled row does
+        // nothing at all. Reading it in would let a step press it and report the choice as done
+        // while the field kept its old value, and every later step would work from the wrong filter.
+        expect(source).toContain('OPTION_DISABLED_CLASSES');
+        expect(source).toContain('z-comboitem-disabled');
     });
 
     it('names a combobox by its title, not by the options it contains', () => {

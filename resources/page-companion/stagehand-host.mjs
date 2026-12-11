@@ -209,6 +209,17 @@ const SELECT_POPUP_SETTLE_MS = 2500;
 const SELECT_POPUP_INTERVAL_MS = 50;
 
 /**
+ * The classes a ZK option row carries when it is disabled.
+ *
+ * `Comboitem.domClass_` appends `.z-comboitem-disabled` for `setDisabled(true)`, and a disabled row
+ * does nothing when pressed — `doClick_` returns before selecting. A row like that is not a value
+ * this template can choose, so the reader leaves it out of the list entirely: the step then reports
+ * the stored value as unavailable, which is the truth, instead of pressing the row and calling the
+ * choice done while the field kept its old value.
+ */
+const OPTION_DISABLED_CLASSES = 'z-comboitem-disabled z-listitem-disabled';
+
+/**
  * Whether a cached replay session can act again.
  * <p>
  * Stagehand's Page has `url()` and `close()`, not Playwright's `isClosed()`.
@@ -1368,7 +1379,14 @@ async function readOptions(page) {
         return await page.evaluate((payload) => {
             const flat = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
             const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
-            const rows = () => Array.from(document.querySelectorAll(payload.selector)).filter(laid).map((row) => {
+            const rows = () => Array.from(document.querySelectorAll(payload.selector)).filter(laid).filter((row) => {
+                // A disabled row cannot be chosen: `Comboitem.doClick_` returns before selecting, so
+                // leaving it in the list would let a step press it and report the choice as done.
+                if (payload.disabledClass.split(' ').some((cls) => row.classList && row.classList.contains(cls))) {
+                    return false;
+                }
+                return row.getAttribute('aria-disabled') !== 'true';
+            }).map((row) => {
                 const label = row.querySelector('.z-comboitem-text');
                 return {
                     label: flat(label ? label.textContent : row.textContent),
@@ -1412,6 +1430,7 @@ async function readOptions(page) {
             });
         }, {
             selector: OPTION_ROW_SELECTOR,
+            disabledClass: OPTION_DISABLED_CLASSES,
             openBudget: SELECT_POPUP_OPEN_MS,
             settleBudget: SELECT_POPUP_SETTLE_MS,
             interval: SELECT_POPUP_INTERVAL_MS,
@@ -1641,7 +1660,11 @@ async function chooseOption(page, value) {
     }
     const rows = await readOptions(page);
     const index = pickOption(rows, wanted);
-    if (index < 0 || !await pressOption(page, index, rows[index])) {
+    if (index < 0) {
+        await closePopup(page, combo);
+        return 'no-option';
+    }
+    if (!await pressOption(page, index, rows[index])) {
         await closePopup(page, combo);
         return 'no-option';
     }
