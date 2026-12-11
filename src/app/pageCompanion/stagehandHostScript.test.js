@@ -190,6 +190,44 @@ describe('page companion host source', () => {
         expect(source).toContain('getComputedStyle(popup)');
     });
 
+    it('opens a dropdown through the widget, not by pressing its button', () => {
+        if (!source) {
+            return;
+        }
+
+        // iDempiere's lookup editor calls `setButtonVisible(false)` on the inner combobox and puts a
+        // separate `.editor-button` beside it, which opens a search dialog rather than the list.
+        // Pressing the (missing) combobox button there does nothing, so the old code timed out and
+        // reported the field as read-only. `ComboWidget.open()` has no such guard.
+        const opens = source.slice(source.indexOf('async function openDropdown('));
+        const body = opens.slice(0, opens.indexOf('async function chooseOption('));
+        const widgetAt = body.indexOf('combo.open()');
+        const pressAt = body.indexOf('.click()');
+        expect(widgetAt).toBeGreaterThan(-1);
+
+        // The press survives only as a fallback for a page with no readable widget tree, so it has
+        // to come after the widget call rather than instead of it.
+        expect(pressAt).toBeGreaterThan(widgetAt);
+    });
+
+    it('refuses a click the page would ignore', () => {
+        if (!source) {
+            return;
+        }
+
+        // `Button.doClick_` starts with `if (!this._disabled)`, and a `<button disabled>` does not
+        // dispatch a click at all, yet Stagehand still reports the press as performed. A step aimed
+        // at a disabled Save or Delete would leave the run claiming success on an unchanged form.
+        expect(source).toContain('checkDisabled');
+        expect(source).toContain("action.method === 'click'");
+        expect(source).toContain('the step points at a disabled control');
+
+        // A button ZK disabled while waiting for the server is not a refusal: its own click gate
+        // still lets the press through, so flagging it would fail a step that follows the one that
+        // pressed it.
+        expect(source).toContain('_adbs');
+    });
+
     it('leaves a disabled option out of the list it reads', () => {
         if (!source) {
             return;

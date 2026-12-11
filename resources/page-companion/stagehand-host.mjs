@@ -1535,10 +1535,14 @@ async function closePopup(page, wrapperSelector) {
  * DOM rather than a widget read; `display:none` is what ZK sets while it is closed. Polling inside
  * the page keeps this to one round trip.
  * <p>
- * The wait is not a formality. `ComboWidget._doBtnClick` returns immediately when the button is not
- * visible, which is what a read-only or disabled field renders, so the press can succeed at the DOM
- * level and still open nothing. Reporting that as "the dropdown has no such option" would send the
- * operator to re-record a template whose steps were fine.
+ * The widget's own `open()` is what actually opens it, not a press on the button.
+ * `ComboWidget._doBtnClick` starts with `if (!this._buttonVisible) return`, and iDempiere's lookup
+ * editor renders exactly that shape: `ComboEditorBox` calls `setButtonVisible(false)` on the inner
+ * combobox and puts an `.editor-button` beside it, which opens a search dialog rather than the list.
+ * Clicking the button there does nothing at all, so the wait used to time out and report the field
+ * as read-only — failing a template whose steps were fine. `open()` has no such guard.
+ * <p>
+ * The button press stays as a fallback for a page whose `zk.Widget` cannot be read.
  *
  * @returns {Promise<'missing'|'native'|'opened'|'not-open'>}
  */
@@ -1563,8 +1567,32 @@ async function openDropdown(page) {
             if (native) {
                 return 'native';
             }
-            const button = wrapper.querySelector ? wrapper.querySelector(payload.button) : null;
-            (button || wrapper).click();
+
+            // The combobox widget that owns this node, or the one just outside it: the marked node
+            // is often the input, whose widget is the input rather than the combobox.
+            const api = typeof window !== 'undefined' && window.zk ? window.zk.Widget : null;
+            const isCombo = (candidate) => Boolean(candidate) &&
+                typeof candidate.open === 'function' &&
+                typeof candidate.isOpen === 'function';
+            let combo = null;
+            if (api && typeof api.$ === 'function') {
+                const owner = api.$(wrapper) || api.$(target);
+                if (isCombo(owner)) {
+                    combo = owner;
+                } else if (owner && isCombo(owner.parent)) {
+                    combo = owner.parent;
+                }
+            }
+            if (combo) {
+                if (!combo.isOpen()) {
+                    combo.open();
+                }
+            } else {
+                // No readable widget tree: the press is the only way left, and it works on a plain
+                // combobox whose button is visible.
+                const button = wrapper.querySelector ? wrapper.querySelector(payload.button) : null;
+                (button || wrapper).click();
+            }
 
             const owns = String(wrapper.getAttribute('aria-owns') || '').trim();
             const popup = owns ? document.getElementById(owns) : null;
@@ -1669,15 +1697,38 @@ async function chooseOption(page, value) {
  * node inside a `display:none` tab. Scoping to the active window still leaves one copy per tab
  * inside that window, and the first in document order is often the hidden one. The mark is what
  * the step then acts on, so the visible copy is the one that receives the click or the value.
+ * <p>
+ * A `click` whose target refuses the press is reported as {@code disabled} rather than marked.
+ * `Button.doClick_` starts with `if (!this._disabled)`, and a `<button disabled>` dispatches no
+ * click at all, yet Stagehand still reports the press as performed — a step aimed at a disabled
+ * Save or Delete would leave the run claiming success on a form that never changed.
+ * <p>
+ * One state is not a refusal: a button ZK disabled itself while waiting for the server. Its own
+ * click gate, `Button.shallIgnoreClick_`, still lets that press through, so flagging it would fail
+ * a legitimate step that happens to follow the one that pressed it.
  *
- * @returns {Promise<'ok'|'hidden'|'missing'>}
+ * @param {object} payload selector, and {@code checkDisabled} for a click
+ * @returns {Promise<'ok'|'hidden'|'missing'|'disabled'>}
  */
-async function pinVisibleTarget(page, selector) {
+async function pinVisibleTarget(page, payload) {
     return page.evaluate((raw) => {
         document.querySelectorAll('[data-myappx-target]').forEach((el) => {
             el.removeAttribute('data-myappx-target');
         });
-        const expr = raw.startsWith('xpath=') ? raw.slice('xpath='.length) : raw;
+        const expr = raw.selector.startsWith('xpath=') ? raw.selector.slice('xpath='.length) : raw.selector;
+        const refusesClick = (el) => {
+            const api = typeof window !== 'undefined' && window.zk ? window.zk.Widget : null;
+            const widget = api && typeof api.$ === 'function' ? api.$(el) : null;
+            if (widget && widget._adbs) {
+                return false;
+            }
+
+            // `hasAttribute` rather than `.disabled`: ZK sets the attribute on non-form nodes too
+            // (`jq(n).attr('disabled', ...)`, Bug ZK-2146).
+            return el.hasAttribute('disabled') ||
+                el.getAttribute('aria-disabled') === 'true' ||
+                Boolean(el.classList && el.classList.contains('z-button-disabled'));
+        };
         let snapshot;
         try {
             snapshot = document.evaluate(expr, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
@@ -1690,12 +1741,15 @@ async function pinVisibleTarget(page, selector) {
         for (let i = 0; i < snapshot.snapshotLength; i += 1) {
             const el = snapshot.snapshotItem(i);
             if (el && el.nodeType === 1 && el.getClientRects && el.getClientRects().length > 0) {
+                if (raw.checkDisabled && refusesClick(el)) {
+                    return 'disabled';
+                }
                 el.setAttribute('data-myappx-target', '1');
                 return 'ok';
             }
         }
         return 'hidden';
-    }, selector);
+    }, payload);
 }
 
 /**
@@ -1792,13 +1846,21 @@ async function run(params) {
                 steps.push({seq, ok: false, description: action.description || '', error: message});
                 return {ok: false, error: message, message, steps};
             }
-            const layout = await pinVisibleTarget(page, scoped);
+            const layout = await pinVisibleTarget(page, {
+                selector: scoped,
+                checkDisabled: action.method === 'click',
+            });
             if (layout !== 'ok') {
-                const message = layout === 'hidden'
-                    ? 'the step points at a window that is not on screen'
-                    : 'the step points at a control this window does not have';
+                let message = 'the step points at a control this window does not have';
+                if (layout === 'hidden') {
+                    message = 'the step points at a window that is not on screen';
+                } else if (layout === 'disabled') {
+                    // The control is there but refuses the press. Reporting the step as done would
+                    // leave later steps working from a page that never changed.
+                    message = 'the step points at a disabled control';
+                }
                 steps.push({seq, ok: false, description: action.description || '', error: message});
-                return {ok: false, error: message, message, steps};
+                return {ok: false, error: layout === 'disabled' ? 'selector not found' : message, message, steps};
             }
             let result;
             try {
