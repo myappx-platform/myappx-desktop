@@ -28,6 +28,7 @@ import {
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
     ROW_EDITOR_SELECTOR,
+    OPTION_ROW_SELECTOR,
     pickOption,
     pickTargetWindow,
     pickWebuiPage,
@@ -1332,15 +1333,6 @@ async function observe(params) {
         }
     }
 }
-
-/**
- * The option rows a dropdown is currently showing.
- * <p>
- * A combobox lists `.z-comboitem`; a bandbox opens a `.z-bandpopup` panel whose rows are plain
- * listbox items. The bandbox case is scoped to that panel — an unscoped `.z-listitem` would count
- * every list row on the page as an option.
- */
-const OPTION_ROW_SELECTOR = '.z-comboitem, .z-bandpopup .z-listitem';
 
 /**
  * Read the option rows a dropdown has rendered, as visible text in document order.

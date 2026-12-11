@@ -176,6 +176,20 @@ describe('page companion host source', () => {
         expect(source).toContain('combobox:');
     });
 
+    it('spells the option rows the same way in the recorder and in replay', () => {
+        if (!source) {
+            return;
+        }
+
+        // The recorder spells the selector out inline, because its body is serialized into the page
+        // where the rules module does not exist. Replay reads the shared constant, so the two are
+        // pinned together here: a change to one must not leave the other behind.
+        const rules = fs.readFileSync(path.join(companion, 'stagehandRules.js'), 'utf8');
+        const shared = rules.match(/const OPTION_ROW_SELECTOR = '([^']+)'/);
+        expect(shared).not.toBeNull();
+        expect(source).toContain(`const OPTION_SELECTOR = '${shared[1]}'`);
+    });
+
     it('uses one row selector for the settle check and the extract', () => {
         if (!source) {
             return;

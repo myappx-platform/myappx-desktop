@@ -281,7 +281,21 @@ function recordedDescription(item) {
     return String(facts.label || facts.instanceName || facts.buttonName || '').trim();
 }
 
-/** The description of a choice: the field it was made in, and the option that was chosen. */
+/**
+ * The row elements a dropdown renders for its options.
+ * <p>
+ * ZK's combobox lists `.z-comboitem`. A bandbox instead opens a `.z-bandpopup` panel whose rows are
+ * plain listbox items, so they only count inside that panel — an unscoped `.z-listitem` would make
+ * every list row on the page look like a dropdown option.
+ * <p>
+ * The recorder spells this out inline, because its body is serialized into the page where this
+ * module does not exist; this copy is what the test pins, and what replay reads.
+ */
+const OPTION_ROW_SELECTOR = '.z-comboitem, .z-bandpopup .z-listitem';
+
+/**
+ * The description of a choice: the field it was made in, and the option that was chosen.
+ */
 function selectDescription(description, value) {
     const field = String(description || '').trim();
     const chosen = String(value || '').trim();
@@ -786,6 +800,7 @@ module.exports = {
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
     ROW_EDITOR_SELECTOR,
+    OPTION_ROW_SELECTOR,
     PAGE_MAX_ACTIONS,
     PAGE_OBSERVE_SECONDS,
     PAGE_STEP_SECONDS,
