@@ -1363,10 +1363,9 @@ async function observe(params) {
  * A row ZK has not laid out is not on screen: a closed popup keeps its rows in the DOM with
  * `display:none`, and pressing one of those would choose nothing.
  * <p>
- * The label and the whole row text are read apart. A ZK item renders `.z-comboitem-text` for its
- * label and `.z-comboitem-content` for a description beside it, so `textContent` alone is both
- * together — and a step recorded as `HQ Transit` must match that row without also matching
- * `HQ Transit Depot`.
+ * Each row is read as the text it shows. That is the same quantity the recorder froze when the step
+ * was made (`option.textContent`), so the two ends compare the same thing and a step recorded as
+ * `HQ Transit` matches that row exactly — without the guesswork a "contains" match would need.
  * <p>
  * Two waits happen inside the page, so the caller pays one round trip instead of polling from here:
  * first for any row to appear (the popup is built on the client from the widget's own item data),
@@ -1386,14 +1385,8 @@ async function readOptions(page) {
                     return false;
                 }
                 return row.getAttribute('aria-disabled') !== 'true';
-            }).map((row) => {
-                const label = row.querySelector('.z-comboitem-text');
-                return {
-                    label: flat(label ? label.textContent : row.textContent),
-                    full: flat(row.textContent),
-                };
-            });
-            const signature = (list) => list.map((each) => `${each.label}\u0000${each.full}`).join('\u0001');
+            }).map((row) => flat(row.textContent));
+            const signature = (list) => list.join('\u0001');
             const later = (ms) => new Promise((resolve) => {
                 setTimeout(resolve, ms);
             });
@@ -1445,11 +1438,14 @@ async function readOptions(page) {
  * <p>
  * The row is re-read rather than trusted: ZK may re-render the popup between the look and this
  * press, and pressing by position alone would then choose a neighbour. The row at the index wins
- * when it still carries the same label (or the same whole text), otherwise the first row that does.
- * Matching on both texts is what the reader used, so a row whose description differs cannot be
- * confused with its neighbour.
+ * when it still shows the same text, otherwise the first row that does.
+ * <p>
+ * Disabled rows are skipped here exactly as the reader skipped them. Without that the two lists
+ * disagree about what index means, and a choice made against the filtered list could press a
+ * different row — the same class of silent wrong value the exact match exists to prevent.
  *
- * @param {{label?: string, full?: string}} chosen the row the reader picked
+ * @param {number} index the position the reader picked, in the same filtered list
+ * @param {string} chosen the text of the row the reader picked
  * @returns {Promise<boolean>} true when a row was pressed
  */
 async function pressOption(page, index, chosen) {
@@ -1457,32 +1453,27 @@ async function pressOption(page, index, chosen) {
         return await page.evaluate((payload) => {
             const flat = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim().toLowerCase();
             const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
-            const textsOf = (row) => {
-                const label = row.querySelector('.z-comboitem-text');
-                return {
-                    label: flat(label ? label.textContent : row.textContent),
-                    full: flat(row.textContent),
-                };
-            };
-            const wantLabel = flat(payload.chosen.label);
-            let whole = payload.chosen.full;
-            if (whole === undefined || whole === null) {
-                whole = payload.chosen.label;
-            }
-            const wantFull = flat(whole);
-            const matches = (row) => {
-                const texts = textsOf(row);
-                return (wantLabel && texts.label === wantLabel) || (wantFull && texts.full === wantFull);
-            };
-            const rows = Array.from(document.querySelectorAll(payload.selector)).filter(laid);
-            const at = rows[payload.index] && matches(rows[payload.index]) ? rows[payload.index] : null;
-            const row = at || rows.find(matches);
+            const usable = Array.from(document.querySelectorAll(payload.selector)).filter(laid).filter((row) => {
+                if (payload.disabledClass.split(' ').some((cls) => row.classList && row.classList.contains(cls))) {
+                    return false;
+                }
+                return row.getAttribute('aria-disabled') !== 'true';
+            });
+            const want = flat(payload.chosen);
+            const shows = (row) => flat(row.textContent) === want;
+            const at = usable[payload.index] && shows(usable[payload.index]) ? usable[payload.index] : null;
+            const row = at || usable.find(shows);
             if (!row) {
                 return false;
             }
             row.click();
             return true;
-        }, {selector: OPTION_ROW_SELECTOR, index, chosen: chosen || {}});
+        }, {
+            selector: OPTION_ROW_SELECTOR,
+            disabledClass: OPTION_DISABLED_CLASSES,
+            index,
+            chosen: String(chosen == null ? '' : chosen),
+        });
     } catch {
         return false;
     }

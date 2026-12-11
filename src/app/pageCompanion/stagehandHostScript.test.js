@@ -212,6 +212,13 @@ describe('page companion host source', () => {
         expect(source).toContain('isCombobox');
         expect(source).toContain('z-combobox');
         expect(source).toContain('combobox:');
+
+        // `.z-comboitem-text` exists only in ZK's stylesheet: `Comboitem` renders through
+        // `LabelImageWidget.domContent_`, which emits the label alone and no such class. A reader
+        // that queried it silently fell back to the row's whole text on every row, which made the
+        // two-pass match look like it worked. Rows are read as one text now, so a reappearance of
+        // that selector means someone rebuilt the mistake.
+        expect(source).not.toContain('.z-comboitem-text');
     });
 
     it('spells the option rows the same way in the recorder and in replay', () => {

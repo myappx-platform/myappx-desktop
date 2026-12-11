@@ -221,39 +221,25 @@ describe('stagehand host rules', () => {
     });
 
     it('presses the option the step named, and never a different one that contains it', () => {
-        const rows = [
-            {label: 'HQ Transit Depot', full: 'HQ Transit Depot'},
-            {label: 'HQ Transit', full: 'HQ Transit · 主仓'},
-            {label: 'Headquarters', full: 'Headquarters'},
-        ];
+        // A row is the text it shows. That is what the recorder froze, and what replay reads.
+        const rows = ['HQ Transit Depot', 'HQ Transit', 'Headquarters'];
 
-        // The label decides: a longer row that merely starts with the wanted text is not a match.
+        // The exact row wins even when a longer one appears first.
         expect(pickOption(rows, 'HQ Transit')).toBe(1);
         expect(pickOption(rows, 'HQ Transit Depot')).toBe(0);
 
         // A row that only contains the wanted text is a miss, not a guess. Choosing the depot and
         // reporting success would be worse than failing: the operator gets the wrong record.
-        expect(pickOption([{label: 'HQ Transit Depot', full: 'HQ Transit Depot'}], 'HQ Transit')).toBe(-1);
-        expect(pickOption([{label: 'HQ Transit · 主仓', full: 'HQ Transit · 主仓'}], 'HQ Transit')).toBe(-1);
-
-        // The whole row text is the second pass, which is what matches an item whose description
-        // sits beside the label.
-        expect(pickOption([{label: 'HQ', full: 'HQ Transit'}], 'HQ Transit')).toBe(0);
-        expect(pickOption([{label: 'Other', full: 'HQ Transit'}], 'HQ Transit')).toBe(0);
-
-        // A label match outranks a row-text match: a row whose own label is the wanted text wins
-        // even when an earlier row happens to carry it inside a longer description.
-        expect(pickOption([
-            {label: 'HQ Depot', full: 'HQ Transit'},
-            {label: 'HQ Transit', full: 'HQ Transit HQ'},
-        ], 'HQ Transit')).toBe(1);
+        expect(pickOption(['HQ Transit Depot'], 'HQ Transit')).toBe(-1);
+        expect(pickOption(['HQ Transit · 主仓'], 'HQ Transit')).toBe(-1);
+        expect(pickOption(['HQ Transit HQ'], 'HQ Transit')).toBe(-1);
 
         // Case and collapsed whitespace are the same option: a ZK row renders with padding and
         // breaks that the recorded text does not have.
         expect(pickOption(['HQ  Transit'], 'hq transit')).toBe(0);
         expect(pickOption([' hq transit '], 'HQ Transit')).toBe(0);
         expect(pickOption(['HQ\nTransit'], 'HQ Transit')).toBe(0);
-        expect(pickOption([{label: 'hq\ntransit', full: 'hq transit'}], 'HQ Transit')).toBe(0);
+        expect(pickOption([{text: 'hq\ntransit'}], 'HQ Transit')).toBe(0);
 
         // Nothing matches: -1, and the caller reports the option it could not find.
         expect(pickOption(['Headquarters'], 'HQ Transit')).toBe(-1);
@@ -265,6 +251,7 @@ describe('stagehand host rules', () => {
         // An empty row is not a match for an empty request: pressing the first blank row would
         // choose something the operator never saw.
         expect(pickOption(['', 'HQ'], '')).toBe(-1);
+        expect(pickOption([''], 'HQ Transit')).toBe(-1);
     });
 
     it('locates a control by what it is, not by where it sits', () => {

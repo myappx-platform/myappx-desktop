@@ -314,31 +314,11 @@ function normalizeOptionText(value) {
 }
 
 /**
- * The two texts an option row carries, folded for comparison.
- * <p>
- * A row may arrive as a bare string (an older reader, or a test) or as `{label, full}`. `label` is
- * the text the row shows; `full` is the row's whole text, which on a ZK item is the label followed
- * by the description and any nested markup. Both are tried, label first.
- */
-function optionTextsOf(row) {
-    if (row == null) {
-        return {label: '', full: ''};
-    }
-    if (typeof row === 'object') {
-        const label = normalizeOptionText(row.label).toLowerCase();
-        // A row that reports only one text has the same text in both places.
-        const whole = row.full === undefined || row.full === null ? row.label : row.full;
-        return {label, full: normalizeOptionText(whole).toLowerCase()};
-    }
-    const text = normalizeOptionText(row).toLowerCase();
-    return {label: text, full: text};
-}
-
-/**
  * The index of the option a frozen step asked for, or -1.
  * <p>
- * Exact matches only, in two passes: the row's own label, then the row's whole text (for a ZK item
- * that renders its description beside the label). Both ignore case and collapsed whitespace.
+ * Exact match only, ignoring case and collapsed whitespace. A row arrives as the text it shows: the
+ * recorder froze `option.textContent` when the step was made, and replay reads the same text, so the
+ * two ends are comparing the same quantity.
  * <p>
  * There is deliberately no "contains" pass. A containment match chose the wrong record without
  * saying so: `HQ Transit Depot` contains `HQ Transit`, so a step recorded as `HQ Transit` pressed
@@ -349,7 +329,7 @@ function optionTextsOf(row) {
  * body, where no test could reach it. The page reads the rows and this decides, so a wrong choice
  * is a unit test away.
  *
- * @param {Array<string|{label?: string, full?: string}>} options the visible rows, in document order
+ * @param {Array<string|{text?: string}>} options the visible rows, in document order
  * @param {string} wanted the value the step froze
  * @returns {number} the index to press, or -1 when no row matches exactly
  */
@@ -359,14 +339,13 @@ function pickOption(options, wanted) {
     if (!want) {
         return -1;
     }
-    const rows = list.map(optionTextsOf);
-    for (let i = 0; i < rows.length; i += 1) {
-        if (rows[i].label && rows[i].label === want) {
-            return i;
-        }
-    }
-    for (let i = 0; i < rows.length; i += 1) {
-        if (rows[i].full && rows[i].full === want) {
+    for (let i = 0; i < list.length; i += 1) {
+        const row = list[i];
+
+        // A row is either the text itself or `{text}`; nothing else is a row.
+        const shown = row != null && typeof row === 'object' ? row.text : row;
+        const have = normalizeOptionText(shown).toLowerCase();
+        if (have && have === want) {
             return i;
         }
     }
