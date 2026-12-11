@@ -228,11 +228,19 @@ function stopRequestFresh(requestedAt, now) {
     return age >= 0 && age < STOP_REQUEST_WINDOW_MS;
 }
 
-/** Recording maps a raw DOM event name onto one of METHODS, or nothing when it is not recorded. */
+/**
+ * Recording maps a raw DOM event name onto one of METHODS, or nothing when it is not recorded.
+ * <p>
+ * `select` is the recorder's own word for a click on a dropdown option. It is not a DOM event: the
+ * recorder recognises the option and reports the choice that came out of it. Recording it as a
+ * click lost the value, and a template that only opened the list replayed as a dropdown nobody had
+ * chosen from.
+ */
 const RECORDED_EVENTS = {
     click: 'click',
     dblclick: 'doubleClick',
     change: 'fill',
+    select: 'select',
 };
 
 /**
@@ -258,6 +266,35 @@ function recordedMethod(eventName) {
 }
 
 /**
+ * The name a recorded step is described by, from the facts the page reported.
+ * <p>
+ * A combobox holds its option list inside its own widget, so `textContent` on it is every option at
+ * once: the warehouse filter was recorded with an eighty-character run of warehouse names as its
+ * step text. Its `title` is the name the operator reads, and it is the same on the next open.
+ */
+function recordedDescription(item) {
+    const facts = item || {};
+    const titled = String(facts.title || '').trim();
+    if (facts.combobox && titled) {
+        return titled;
+    }
+    return String(facts.label || facts.instanceName || facts.buttonName || '').trim();
+}
+
+/** The description of a choice: the field it was made in, and the option that was chosen. */
+function selectDescription(description, value) {
+    const field = String(description || '').trim();
+    const chosen = String(value || '').trim();
+    if (!chosen) {
+        return field;
+    }
+    if (!field || field === chosen) {
+        return chosen;
+    }
+    return `${field} → ${chosen}`;
+}
+
+/**
  * A raw event this recorder would turn into a step, or null.
  * The same facts {@code keepRecorded} requires: a known method, a stable selector, and a label.
  */
@@ -270,7 +307,7 @@ function recordableEvent(item) {
     if (!selector) {
         return null;
     }
-    const description = String((item && (item.label || item.instanceName || item.buttonName)) || '').trim();
+    const description = recordedDescription(item);
     if (!description) {
         return null;
     }
@@ -290,6 +327,11 @@ function recordableEvent(item) {
  * and become two steps. A step is dropped only when it matches the previous <em>kept</em> step in
  * both method and target — the same button pressed again after some other action is a real second
  * press and is kept.
+ * <p>
+ * A choice from a dropdown is one step, not two. The click that opens the list and the select that
+ * picks the option name the same control (the option is a descendant of the combobox), so the click
+ * is dropped when a select on that control follows it. A change the combobox then reports for the
+ * chosen text is dropped too: the select already carries the value.
  *
  * @param {Array<object>} events raw page events
  * @param {string} slot slot name for the first text change, or '' when clicks are all that is kept
@@ -325,6 +367,24 @@ function withoutFocusClicks(events, slot, options) {
                 drop.add(i);
                 continue;
             }
+
+            // A dropdown is opened by a click and chosen from by a select, and both name the same
+            // control: the option lives inside the combobox the click landed on. Keeping the click
+            // recorded a step that opened the list and chose nothing, so a template that looked
+            // like "pick the warehouse" replayed as "show the warehouse list" and the next step
+            // ran against an empty filter.
+            if (next && next.method === 'select' && next.selector === current.selector) {
+                drop.add(i);
+                continue;
+            }
+        }
+        if (last && current.method === 'fill' && last.method === 'select' &&
+                current.selector === last.selector) {
+            // A combobox that reports the chosen text as a change would otherwise be recorded
+            // twice: the select already carries the value, and the fill would turn a fixed read
+            // condition into a slot the operator has to type on every run.
+            drop.add(i);
+            continue;
         }
         if (last && current.method === 'click' && last.method === 'click' &&
                 current.selector === last.selector) {
@@ -707,7 +767,9 @@ module.exports = {
     receiptTableOf,
     receiptTitle,
     gridSettleDecision,
+    recordedDescription,
     recordedMethod,
+    selectDescription,
     withoutFocusClicks,
     scopeSelector,
     scrub,

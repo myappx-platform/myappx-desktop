@@ -104,6 +104,44 @@ describe('page companion host source', () => {
         // client that does not know the method drops it instead of mistaking it for a reply.
         expect(source).toContain("method: 'stagehand.progress'");
         expect(source).toContain('reportProgress(');
+
+        // Attaching is its own phase. It used to share "reading the result" with the settle wait at
+        // the end, so a cold start looked like a run whose result was already being read.
+        expect(source).toContain("{phase: 'attaching'}");
+        expect(source).toContain("{phase: 'reading'");
+    });
+
+    it('records a dropdown choice as a select, and replays it as one', () => {
+        if (!source) {
+            return;
+        }
+
+        // A ZK combobox renders its option list inside its own widget, so the click that opened the
+        // list and the click on the option resolved to the same control and the second one was
+        // dropped as a repeat. The template then replayed as "open the list": the filter stayed
+        // empty and the next step read the whole grid.
+        expect(source).toContain('z-comboitem');
+        expect(source).toContain("push('select'");
+
+        // Stagehand's dropdown handler sets a native `<select>`. A ZK combobox is not one, so the
+        // call chose nothing and still reported success; the popup's own items are clicked instead.
+        expect(source).toContain('async function chooseOption(');
+        expect(source).toContain("action.method === 'select'");
+
+        // The value is what was chosen, and the description keeps both ends.
+        expect(source).toContain('selectDescription(');
+    });
+
+    it('names a combobox by its title, not by the options it contains', () => {
+        if (!source) {
+            return;
+        }
+
+        // `labelOf` read `textContent`, which on a combobox is every option at once: the recorded
+        // step read as an eighty-character run of warehouse names. `title` is the field's name.
+        expect(source).toContain('isCombobox');
+        expect(source).toContain('z-combobox');
+        expect(source).toContain('combobox:');
     });
 
     it('uses one row selector for the settle check and the extract', () => {

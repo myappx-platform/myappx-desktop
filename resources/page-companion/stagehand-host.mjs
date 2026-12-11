@@ -33,10 +33,12 @@ import {
     receiptSelector,
     receiptTable,
     receiptTitle,
+    recordedDescription,
     recordedMethod,
     scopeSelector,
     withoutFocusClicks,
     scrub,
+    selectDescription,
     stableSelector,
     stagehandMethod,
     stopRequestFresh,
@@ -180,6 +182,15 @@ const REPLAY_SESSION_IDLE_MS = 5 * 60 * 1000;
 
 /** The session the last run left attached, so the next one does not pay for `init()`. */
 let replaySession = null;
+
+/**
+ * How long ZK needs to render a combobox's option list after the press that opens it.
+ *
+ * The list is built on the client from the widget's own item data, so there is no request to wait
+ * on: a short pause is the whole wait. Longer than the 150ms a menu takes to appear locally, short
+ * enough to stay well inside a step's budget when an option has to be chosen.
+ */
+const SELECT_POPUP_WAIT_MS = 350;
 
 /**
  * Whether a cached replay session can act again.
@@ -785,16 +796,82 @@ async function record(params) {
 async function recordInWindow(spec) {
     const {token, durationMs, maxActions, stopRequested} = spec;
     const events = [];
-    const labelOf = (el) => {
-        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-        if (text) {
-            return text.slice(0, 80);
+    // A combobox renders its option list inside its own widget, so `textContent` on it returns
+    // every option at once. The field's `title` is the name the operator reads, and it is what the
+    // recorded step is matched by.
+    const isCombobox = (el) => {
+        const cls = el && typeof el.className === 'string' ? el.className : '';
+        return cls.indexOf('z-combobox') >= 0 || cls.indexOf('z-bandbox') >= 0;
+    };
+    // The nodes ZK renders for one choice in a dropdown. A native `<select>` needs none of this:
+    // Chromium shows its list outside the document, so the choice arrives as a change instead.
+    const OPTION_SELECTOR = '.z-comboitem, .z-select-item, .z-chosenbox-item';
+    // The widget a combobox node belongs to. A ZK combobox renders a wrapper div, an input and a
+    // button, and `instanceName` / `title` sit on the wrapper in one render and on the input in
+    // another. Everything that reads a combobox starts from this node, so both shapes work.
+    const widgetOf = (el) => {
+        if (!el || !el.closest) {
+            return el;
         }
-        const title = (el.getAttribute('title') || '').trim();
+        return el.closest('.z-combobox, .z-bandbox') || el;
+    };
+    // The control a choice belongs to. The option list is usually inside the widget's own node, but
+    // ZK may also render it at the end of the document, where nothing above it carries an
+    // instanceName. The widget tree still knows the combobox that owns the item, so it is the
+    // fallback rather than dropping the step for having no stable mark.
+    const ownerOf = (option) => {
+        if (!option || !option.closest) {
+            return null;
+        }
+        const widget = option.closest('.z-combobox, .z-bandbox');
+        if (widget) {
+            // The name may be on the wrapper or on the input it contains: whichever carries it is
+            // what `controlSelector` can freeze.
+            const inner = widget.querySelector('[instanceName]');
+            return inner || widget;
+        }
+        const named = option.closest('[instanceName]');
+        if (named) {
+            return named;
+        }
+        try {
+            let owner = typeof window !== 'undefined' && window.zk && zk.Widget ? zk.Widget.$(option) : null;
+            while (owner) {
+                const node = typeof owner.$n === 'function' ? owner.$n() : null;
+                if (node && node.getAttribute && node.getAttribute('instanceName')) {
+                    return node;
+                }
+                owner = owner.parent;
+            }
+        } catch {
+            // No widget tree to walk. The caller drops the choice rather than freezing the option's
+            // own text as a selector, which would match any label carrying those words.
+        }
+        return null;
+    };
+    const text = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    const labelOf = (el) => {
+        if (isCombobox(el)) {
+            const widget = widgetOf(el);
+            const titled = [el, widget].map((each) => text(each.getAttribute('title'))).find(Boolean);
+            if (titled) {
+                return titled.slice(0, 80);
+            }
+            const shown = widget.querySelector('.z-combobox-input, .z-bandbox-input');
+            const chosen = text(shown ? shown.value : '');
+            if (chosen) {
+                return chosen.slice(0, 80);
+            }
+        }
+        const content = text(el.textContent);
+        if (content) {
+            return content.slice(0, 80);
+        }
+        const title = text(el.getAttribute('title'));
         if (title) {
             return title.slice(0, 80);
         }
-        const aria = (el.getAttribute('aria-label') || '').trim();
+        const aria = text(el.getAttribute('aria-label'));
         return aria ? aria.slice(0, 80) : '';
     };
     const carrierOf = (el) => {
@@ -812,7 +889,7 @@ async function recordInWindow(spec) {
     const factsOf = (el) => {
         const node = carrierOf(el);
         if (!node || node.nodeType !== 1) {
-            return {instanceName: '', id: '', uuid: '', buttonName: '', title: '', label: '', tag: ''};
+            return {instanceName: '', id: '', uuid: '', buttonName: '', title: '', label: '', tag: '', combobox: false};
         }
         // ZK does not render a `uuid` attribute: 0 of 12285 elements on a live form carry one.
         // The value lives on the client-side widget, and it is what tells an auto-generated id
@@ -830,6 +907,9 @@ async function recordInWindow(spec) {
             title: (node.getAttribute('title') || '').trim(),
             label: labelOf(node),
             tag: (node.tagName || '').toLowerCase(),
+            // A combobox is named by its title, never by its text: the option list is a descendant,
+            // so `textContent` on it is every option at once.
+            combobox: isCombobox(node),
         };
     };
     const root = () => document.querySelector(`[data-myappx-active="${token}"]`);
@@ -865,11 +945,26 @@ async function recordInWindow(spec) {
             events.push({event, ...factsOf(el), ...extra});
         };
         const onClick = (event) => {
-            if (event.target && event.target.closest && event.target.closest('[data-myappx-record-stop]')) {
+            const target = event.target;
+            if (target && target.closest && target.closest('[data-myappx-record-stop]')) {
                 finish(true);
                 return;
             }
-            push('click', event.target);
+            // A choice from a dropdown is the option that was pressed, not the click that opened the
+            // list. ZK renders the option list inside the combobox widget, so both land on the same
+            // control and the second one used to be dropped as a repeated click — which threw away
+            // exactly the step that carried the value.
+            const option = target && target.closest ? target.closest(OPTION_SELECTOR) : null;
+            if (option) {
+                const owner = ownerOf(option);
+                // With no owning control there is nothing stable to act on: the option's own text
+                // would freeze as a selector matching any label with those words.
+                if (owner) {
+                    push('select', owner, {value: text(option.textContent), combobox: true});
+                }
+                return;
+            }
+            push('click', target);
         };
         const onDouble = (event) => {
             push('dblclick', event.target);
@@ -1073,7 +1168,9 @@ function keepRecorded(events, slot) {
             continue;
         }
         const selector = controlSelector(item);
-        const description = clipMark(item.label || item.instanceName || item.buttonName || '', 'description');
+        // A combobox is named by its title: its text is the option list it contains, so a recorded
+        // description read as a run of every warehouse at once.
+        const description = clipMark(recordedDescription(item), 'description');
         if (!description) {
             continue;
         }
@@ -1106,6 +1203,23 @@ function keepRecorded(events, slot) {
             }
             slotUsed = true;
             actions.push({description, method: 'fill', selector, arguments: [`%${slotName}%`], ...marks});
+            continue;
+        }
+        if (method === 'select') {
+            // The choice is part of the step: a dropdown recorded as a click replayed as "open the
+            // list", so the filter stayed empty and the next step ran against everything. The
+            // argument is the option's own text, and the description names both ends so the card
+            // reads as a choice instead of a click on the field.
+            const value = clipMark(item.value || '', 'description');
+            if (!value) {
+                continue;
+            }
+            const chosen = clipMark(selectDescription(description, value), 'description');
+            if (!selector) {
+                actions.push({description: chosen, method: 'select', selector: '', arguments: [value], needsMark: true, ...marks});
+                continue;
+            }
+            actions.push({description: chosen, method: 'select', selector, arguments: [value], ...marks});
             continue;
         }
         if (!selector) {
@@ -1173,6 +1287,72 @@ async function observe(params) {
             }
         }
     }
+}
+
+/**
+ * Choose one option from a dropdown, the way the user did.
+ * <p>
+ * Stagehand's `selectOptionFromDropdown` sets the value of a native `<select>`. A ZK combobox is a
+ * div with an input and a popup, so that call finds no `<select>` and returns an empty list of
+ * selected values — `act` then reports success for a step that chose nothing, which is the exact
+ * failure this step exists to avoid. The popup's own items are clicked instead, so the server
+ * receives the select event it expects.
+ * <p>
+ * The popup renders after the press that opens it, so this is two page calls with a short wait
+ * between them rather than one that polls inside the page.
+ *
+ * @returns {Promise<'ok'|'missing'|'no-option'>}
+ */
+async function chooseOption(page, value) {
+    const wanted = String(value || '').trim();
+    if (!wanted) {
+        return 'no-option';
+    }
+    const opened = await page.evaluate((text) => {
+        const flat = (input) => String(input == null ? '' : input).replace(/\s+/g, ' ').trim();
+        const target = document.querySelector('[data-myappx-target="1"]');
+        if (!target || (target.getClientRects && target.getClientRects().length === 0)) {
+            return 'missing';
+        }
+        // The marked node may be the wrapper, the input, or the button: the selector the step froze
+        // names whichever carried `instanceName`, and ZK puts it on different nodes per render.
+        const widget = (target.closest && target.closest('.z-combobox, .z-bandbox')) || target;
+        let native = null;
+        if (target.matches && target.matches('select')) {
+            native = target;
+        } else if (target.querySelector) {
+            native = target.querySelector('select');
+        }
+        if (native) {
+            const same = (each) => flat(each.textContent) === text || flat(each.value) === text;
+            const option = Array.from(native.options).find(same);
+            if (!option) {
+                return 'no-option';
+            }
+            native.value = option.value;
+            native.dispatchEvent(new Event('change', {bubbles: true}));
+            return 'ok';
+        }
+        const button = widget.querySelector ? widget.querySelector('.z-combobox-button, .z-bandbox-button') : null;
+        (button || widget).click();
+        return 'opened';
+    }, wanted);
+    if (opened !== 'opened') {
+        return opened;
+    }
+    await page.waitForTimeout(SELECT_POPUP_WAIT_MS);
+    return page.evaluate((text) => {
+        const flat = (input) => String(input == null ? '' : input).replace(/\s+/g, ' ').trim();
+        const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
+        const items = Array.from(document.querySelectorAll('.z-comboitem, .z-select-item')).filter(laid);
+        const same = items.find((item) => flat(item.textContent) === text);
+        const match = same || items.find((item) => flat(item.textContent).indexOf(text) >= 0);
+        if (!match) {
+            return 'no-option';
+        }
+        match.click();
+        return 'ok';
+    }, wanted);
 }
 
 /**
@@ -1276,6 +1456,11 @@ async function run(params) {
     let keepSession = false;
     const steps = [];
     try {
+        // Before the browser is attached: `openSession` plus `init()` is several round trips, and
+        // the card showed that wait as "reading the result" — which reads as a stuck read rather
+        // than as a slow connect. Said as its own phase, the two waits are distinguishable.
+        reportProgress({phase: 'attaching'});
+
         // The previous run's session may still be closing: it was released off the reply path, so
         // this is where the wait belongs rather than in that run's card.
         await pendingClose;
@@ -1319,6 +1504,28 @@ async function run(params) {
                     total: actions.length,
                     description: action.description || '',
                 });
+                if (action.method === 'select') {
+                    // A ZK combobox is not a native `<select>`, so the dropdown handler would set
+                    // nothing and still report success. The option is clicked in the popup instead,
+                    // which is what the user did when the step was recorded.
+                    const args = Array.isArray(action.arguments) ? action.arguments : [];
+                    const wanted = String(args[0] == null ? '' : args[0]);
+                    const filled = wanted.replace(/%([A-Za-z][A-Za-z0-9_]*)%/g, (whole, name) => {
+                        const supplied = substitutions[name];
+                        return supplied == null ? whole : String(supplied);
+                    });
+                    const chosen = await chooseOption(page, filled);
+                    if (chosen === 'ok') {
+                        steps.push({seq, ok: true, description: action.description || ''});
+                        continue;
+                    }
+                    const message = chosen === 'no-option'
+                        ? `the dropdown has no option ${filled}`
+                        : 'the step points at a control this window does not have';
+                    steps.push({seq, ok: false, description: action.description || '', error: message});
+                    const code = chosen === 'no-option' ? 'selector not found' : message;
+                    return {ok: false, error: code, message, steps};
+                }
                 result = await stagehand.act({
                     description: action.description || '',
                     method: stagehandMethod(action.method),

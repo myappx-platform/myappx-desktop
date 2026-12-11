@@ -21,6 +21,7 @@ const {
     ROW_EDITOR_SELECTOR,
     recordedMethod,
     selectorMatchesMark,
+    selectDescription,
     slotNameFor,
     alignVariables,
     CARRIER_SELECTOR,
@@ -196,13 +197,26 @@ describe('stagehand host rules', () => {
         expect(slotNameFor('product', '123Field')).toBe('product');
     });
 
-    it('records only a click, a double click and a committed text change', () => {
+    it('records only a click, a double click, a committed text change and a choice', () => {
         expect(recordedMethod('click')).toBe('click');
         expect(recordedMethod('dblclick')).toBe('doubleClick');
         expect(recordedMethod('change')).toBe('fill');
+
+        // A choice from a dropdown is a step of its own: recorded as a click it replayed as
+        // "open the list", which left the filter empty and the next step read everything.
+        expect(recordedMethod('select')).toBe('select');
         expect(recordedMethod('mouseover')).toBe('');
         expect(recordedMethod('scroll')).toBe('');
         expect(recordedMethod('keydown')).toBe('');
+    });
+
+    it('names a choice by the field and the option, so neither end is lost', () => {
+        expect(selectDescription('存储仓库或服务点', 'HQ Transit')).toBe('存储仓库或服务点 → HQ Transit');
+
+        // Never "field → field": a title that is the chosen text says it once.
+        expect(selectDescription('HQ Transit', 'HQ Transit')).toBe('HQ Transit');
+        expect(selectDescription('', 'HQ Transit')).toBe('HQ Transit');
+        expect(selectDescription('存储仓库或服务点', '')).toBe('存储仓库或服务点');
     });
 
     it('locates a control by what it is, not by where it sits', () => {
@@ -618,6 +632,33 @@ describe('stagehand host rules', () => {
         // Only consecutive repeats collapse.
         expect(withoutFocusClicks([click('刷新'), click('刷新'), click('刷新')], '', {firstFillSlots: true})).
             toHaveLength(1);
+    });
+
+    it('keeps the choice and drops the click that opened the list', () => {
+        // What the warehouse filter reported: pressing the field, then choosing an option. Both
+        // resolve to the same combobox, because the option list is inside the widget.
+        const warehouse = {instanceName: 'M_Warehouse_ID', title: '存储仓库或服务点', combobox: true};
+        const events = [
+            {...warehouse, event: 'click', label: '存储仓库或服务点'},
+            {...warehouse, event: 'select', value: 'HQ Transit', label: '存储仓库或服务点'},
+        ];
+        const kept = withoutFocusClicks(events, '', {firstFillSlots: true});
+        expect(kept.map((item) => item.event)).toEqual(['select']);
+        expect(kept[0].value).toBe('HQ Transit');
+
+        // A change the combobox then reports for the chosen text is the same step again.
+        expect(withoutFocusClicks([
+            {...warehouse, event: 'click', label: '存储仓库或服务点'},
+            {...warehouse, event: 'select', value: 'HQ Transit', label: '存储仓库或服务点'},
+            {...warehouse, event: 'change', value: 'HQ Transit', label: '存储仓库或服务点'},
+        ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['select']);
+
+        // A click on one field and a choice in another are two steps.
+        const other = {instanceName: 'M_Product_ID', title: '产品', combobox: true};
+        expect(withoutFocusClicks([
+            {...warehouse, event: 'click', label: '存储仓库或服务点'},
+            {...other, event: 'select', value: 'Patio', label: '产品'},
+        ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['click', 'select']);
     });
 
     it('knows the oId family the form and window renderers use', () => {
