@@ -201,9 +201,13 @@ describe('page companion host source', () => {
         // reported the field as read-only. `ComboWidget.open()` has no such guard.
         const opens = source.slice(source.indexOf('async function openDropdown('));
         const body = opens.slice(0, opens.indexOf('async function chooseOption('));
-        const widgetAt = body.indexOf('combo.open()');
+        const widgetAt = body.indexOf('combo.open(');
         const pressAt = body.indexOf('.click()');
         expect(widgetAt).toBeGreaterThan(-1);
+
+        // Same call the button press makes: a page that refills its list on `onOpen` would show the
+        // stale list and look like "the option is not there".
+        expect(body).toContain('sendOnOpen: true');
 
         // The press survives only as a fallback for a page with no readable widget tree, so it has
         // to come after the widget call rather than instead of it.

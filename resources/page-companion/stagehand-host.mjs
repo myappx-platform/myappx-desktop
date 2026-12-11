@@ -1584,8 +1584,11 @@ async function openDropdown(page) {
                 }
             }
             if (combo) {
+                // The same call the button press makes: `_doBtnClick` opens with `sendOnOpen: true`,
+                // and a page that refills its list on `onOpen` would otherwise show the stale list
+                // (or none) and look like "the option is not there".
                 if (!combo.isOpen()) {
-                    combo.open();
+                    combo.open({sendOnOpen: true});
                 }
             } else {
                 // No readable widget tree: the press is the only way left, and it works on a plain
