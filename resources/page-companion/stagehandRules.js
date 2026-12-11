@@ -294,6 +294,50 @@ function selectDescription(description, value) {
     return `${field} → ${chosen}`;
 }
 
+/** Fold whitespace so a rendered option and a recorded one compare by what is read. */
+function normalizeOptionText(value) {
+    return String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The index of the option a frozen step asked for, or -1.
+ * <p>
+ * Two passes: an exact match (ignoring case and collapsed whitespace), then the first option that
+ * contains the wanted text. Exact wins even when a longer option appears first, so choosing `HQ`
+ * does not silently pick `HQ Transit Depot`; the containment pass is what finds a ZK item that
+ * renders a label beside a description.
+ * <p>
+ * Kept out of the page function on purpose: the recorder's option matching used to exist only as a
+ * comparison buried in an `evaluate` body, where no test could reach it. The page reads the option
+ * texts and this decides, so a wrong choice is a unit test away.
+ *
+ * @param {Array<string>} options the visible option texts, in document order
+ * @param {string} wanted the value the step froze
+ * @returns {number} the index to press, or -1 when nothing matches
+ */
+function pickOption(options, wanted) {
+    const list = Array.isArray(options) ? options : [];
+    const want = normalizeOptionText(wanted);
+    if (!want) {
+        return -1;
+    }
+    const folded = want.toLowerCase();
+    let loose = -1;
+    for (let i = 0; i < list.length; i += 1) {
+        const have = normalizeOptionText(list[i]).toLowerCase();
+        if (!have) {
+            continue;
+        }
+        if (have === folded) {
+            return i;
+        }
+        if (loose < 0 && have.indexOf(folded) >= 0) {
+            loose = i;
+        }
+    }
+    return loose;
+}
+
 /**
  * A raw event this recorder would turn into a step, or null.
  * The same facts {@code keepRecorded} requires: a known method, a stable selector, and a label.
@@ -759,6 +803,7 @@ module.exports = {
     isShell,
     missingSlots,
     observeStop,
+    pickOption,
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,

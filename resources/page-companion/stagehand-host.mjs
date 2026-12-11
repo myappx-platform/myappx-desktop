@@ -28,6 +28,7 @@ import {
     RECEIPT_PLAIN_CELL_SELECTOR,
     RECEIPT_ROW_SELECTOR,
     ROW_EDITOR_SELECTOR,
+    pickOption,
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
@@ -184,13 +185,15 @@ const REPLAY_SESSION_IDLE_MS = 5 * 60 * 1000;
 let replaySession = null;
 
 /**
- * How long ZK needs to render a combobox's option list after the press that opens it.
+ * How long to wait for a combobox's option list, and how often to look.
  *
- * The list is built on the client from the widget's own item data, so there is no request to wait
- * on: a short pause is the whole wait. Longer than the 150ms a menu takes to appear locally, short
- * enough to stay well inside a step's budget when an option has to be chosen.
+ * ZK builds the list on the client from the widget's own item data, so there is no request to wait
+ * on: the rows are simply there a frame or two after the press. Polling covers a slow machine
+ * without making a fast one wait, and the budget is small enough to stay well inside a step's
+ * twenty seconds even when an option never appears.
  */
-const SELECT_POPUP_WAIT_MS = 350;
+const SELECT_POPUP_POLL_MS = 1200;
+const SELECT_POPUP_INTERVAL_MS = 50;
 
 /**
  * Whether a cached replay session can act again.
@@ -796,6 +799,7 @@ async function record(params) {
 async function recordInWindow(spec) {
     const {token, durationMs, maxActions, stopRequested} = spec;
     const events = [];
+
     // A combobox renders its option list inside its own widget, so `textContent` on it returns
     // every option at once. The field's `title` is the name the operator reads, and it is what the
     // recorded step is matched by.
@@ -803,10 +807,15 @@ async function recordInWindow(spec) {
         const cls = el && typeof el.className === 'string' ? el.className : '';
         return cls.indexOf('z-combobox') >= 0 || cls.indexOf('z-bandbox') >= 0;
     };
+
     // The nodes ZK renders for one choice in a dropdown. A native `<select>` needs none of this:
-    // Chromium shows its list outside the document, so the choice arrives as a change instead.
-    const OPTION_SELECTOR = '.z-comboitem, .z-select-item, .z-chosenbox-item';
-    // The widget a combobox node belongs to. A ZK combobox renders a wrapper div, an input and a
+    // Chromium draws its list outside the document, so the choice arrives as a change instead.
+    // A Bandbox opens a `.z-bandpopup` panel and its rows are plain listbox items, so they only
+    // count inside that panel — an unscoped `.z-listitem` would make every list row on the page
+    // look like a dropdown option.
+    const OPTION_SELECTOR = '.z-comboitem, .z-bandpopup .z-listitem';
+
+    // The widget a combobox node belongs to. A ZK combobox renders a wrapper span, an input and a
     // button, and `instanceName` / `title` sit on the wrapper in one render and on the input in
     // another. Everything that reads a combobox starts from this node, so both shapes work.
     const widgetOf = (el) => {
@@ -815,37 +824,69 @@ async function recordInWindow(spec) {
         }
         return el.closest('.z-combobox, .z-bandbox') || el;
     };
-    // The control a choice belongs to. The option list is usually inside the widget's own node, but
-    // ZK may also render it at the end of the document, where nothing above it carries an
-    // instanceName. The widget tree still knows the combobox that owns the item, so it is the
-    // fallback rather than dropping the step for having no stable mark.
+
+    // The node `controlSelector` can freeze for a combobox wrapper: the descendant that carries the
+    // instanceName when the wrapper itself does not.
+    const namedOf = (wrapper) => {
+        if (!wrapper) {
+            return null;
+        }
+        if (wrapper.getAttribute && wrapper.getAttribute('instanceName')) {
+            return wrapper;
+        }
+        return (wrapper.querySelector && wrapper.querySelector('[instanceName]')) || wrapper;
+    };
+
+    // The control a choice belongs to.
+    // <p>
+    // The option list is not always a descendant of the combobox: ZK gives it a virtual parent when
+    // the list opens, and `makeVParent` ends with `document.body.appendChild(popup)`. After that a
+    // `closest('.z-combobox')` is null for every option, which is why this walks outward in the
+    // order that survives the move:
+    //   1. an ancestor that still carries the instanceName (a list rendered inside the widget);
+    //   2. the wrapper that points at this list with `aria-owns` — plain DOM, unaffected by the move;
+    //   3. the ZK widget tree, which knows the owner but reads private fields.
+    // With none of them there is nothing stable to freeze, and the caller drops the choice rather
+    // than storing the option's own text as a selector that would match any label with those words.
     const ownerOf = (option) => {
         if (!option || !option.closest) {
             return null;
         }
-        const widget = option.closest('.z-combobox, .z-bandbox');
-        if (widget) {
-            // The name may be on the wrapper or on the input it contains: whichever carries it is
-            // what `controlSelector` can freeze.
-            const inner = widget.querySelector('[instanceName]');
-            return inner || widget;
+        const nested = option.closest('.z-combobox, .z-bandbox');
+        if (nested) {
+            return namedOf(nested);
         }
         const named = option.closest('[instanceName]');
         if (named) {
             return named;
         }
+
+        // `aria-owns` points from the wrapper at the id of the popup it opened, so walking the
+        // option's ancestors and asking who owns each of them finds the field without the widget
+        // tree. The popup is `<uuid>-pp`, and the wrapper is `<span aria-owns="<uuid>-pp">`.
+        let node = option;
+        while (node && node !== document.body && node.nodeType === 1) {
+            const owner = node.id ? document.querySelector(`[aria-owns="${node.id.replace(/"/g, '\\"')}"]`) : null;
+            if (owner) {
+                return namedOf(widgetOf(owner));
+            }
+            node = node.parentElement;
+        }
+
+        // The widget tree knows the owner even when the DOM does not. Read through `window.zk` so
+        // this does not depend on the bare global, which only exists inside the page.
+        const api = typeof window !== 'undefined' && window.zk ? window.zk.Widget : null;
         try {
-            let owner = typeof window !== 'undefined' && window.zk && zk.Widget ? zk.Widget.$(option) : null;
+            let owner = api && typeof api.$ === 'function' ? api.$(option) : null;
             while (owner) {
-                const node = typeof owner.$n === 'function' ? owner.$n() : null;
-                if (node && node.getAttribute && node.getAttribute('instanceName')) {
-                    return node;
+                const widgetNode = typeof owner.$n === 'function' ? owner.$n() : null;
+                if (widgetNode && widgetNode.getAttribute && widgetNode.getAttribute('instanceName')) {
+                    return widgetNode;
                 }
                 owner = owner.parent;
             }
         } catch {
-            // No widget tree to walk. The caller drops the choice rather than freezing the option's
-            // own text as a selector, which would match any label carrying those words.
+            // No widget tree to walk either. The choice is dropped by the caller.
         }
         return null;
     };
@@ -1160,6 +1201,7 @@ async function fillUnmarked(stagehand, page, actions, params) {
 function keepRecorded(events, slot) {
     const actions = [];
     let slotUsed = false;
+
     // A click that only focused a field is dropped when the change on that same field is kept.
     // The first change is always a slot (named after its column when none was supplied).
     for (const item of withoutFocusClicks(events, slot, {firstFillSlots: true})) {
@@ -1168,6 +1210,7 @@ function keepRecorded(events, slot) {
             continue;
         }
         const selector = controlSelector(item);
+
         // A combobox is named by its title: its text is the option list it contains, so a recorded
         // description read as a run of every warehouse at once.
         const description = clipMark(recordedDescription(item), 'description');
@@ -1183,6 +1226,7 @@ function keepRecorded(events, slot) {
         if (button) {
             marks.button = button;
         }
+
         // The visible name of an icon button. It is what the repair path can re-observe when the
         // frozen selector misses, the same way column and button are carried for replay's retry.
         const title = clipMark(item.title || '', 'title');
@@ -1290,16 +1334,117 @@ async function observe(params) {
 }
 
 /**
+ * The option rows a dropdown is currently showing.
+ * <p>
+ * A combobox lists `.z-comboitem`; a bandbox opens a `.z-bandpopup` panel whose rows are plain
+ * listbox items. The bandbox case is scoped to that panel — an unscoped `.z-listitem` would count
+ * every list row on the page as an option.
+ */
+const OPTION_ROW_SELECTOR = '.z-comboitem, .z-bandpopup .z-listitem';
+
+/**
+ * Read the option rows a dropdown has rendered, as visible text in document order.
+ * <p>
+ * A row ZK has not laid out is not on screen: a closed popup keeps its rows in the DOM with
+ * `display:none`, and pressing one of those would choose nothing.
+ * <p>
+ * The rows appear a frame or two after the press that opens the popup and there is no request to
+ * wait on, so the wait happens inside the page and the caller pays one round trip instead of
+ * polling from here. A fixed sleep would be too short on a slow machine and wasted on a fast one.
+ */
+async function readOptions(page) {
+    try {
+        return await page.evaluate((payload) => {
+            const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
+            const texts = () => Array.from(document.querySelectorAll(payload.selector)).filter(laid).map((el) => String(el.textContent || '').replace(/\s+/g, ' ').trim());
+            const deadline = Date.now() + payload.budget;
+            const later = (ms) => new Promise((resolve) => {
+                setTimeout(resolve, ms);
+            });
+            const look = () => {
+                const found = texts();
+                if (found.length > 0 || Date.now() >= deadline) {
+                    return Promise.resolve(found);
+                }
+                return later(payload.interval).then(look);
+            };
+            return look();
+        }, {
+            selector: OPTION_ROW_SELECTOR,
+            budget: SELECT_POPUP_POLL_MS,
+            interval: SELECT_POPUP_INTERVAL_MS,
+        });
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Press the option row the reader chose.
+ * <p>
+ * The row is re-read rather than trusted: ZK may re-render the popup between the look and this
+ * press, and pressing by position alone would then choose a neighbour. The expected text is
+ * checked first at that index, then anywhere in the list, so a shifted row is still the right one.
+ *
+ * @returns {Promise<boolean>} true when a row was pressed
+ */
+async function pressOption(page, index, expectedText) {
+    try {
+        return await page.evaluate((payload) => {
+            const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
+            const same = (el) => String(el.textContent || '').replace(/\s+/g, ' ').trim() === payload.text;
+            const rows = Array.from(document.querySelectorAll(payload.selector)).filter(laid);
+            const at = rows[payload.index] && same(rows[payload.index]) ? rows[payload.index] : null;
+            const row = at || rows.find(same);
+            if (!row) {
+                return false;
+            }
+            row.click();
+            return true;
+        }, {selector: OPTION_ROW_SELECTOR, index, text: String(expectedText || '')});
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Close an open dropdown.
+ * <p>
+ * A popup that is left open is `position:absolute` on `body` at the highest z-index, so it covers
+ * the next step's target and that click lands on the popup instead of the control — the run then
+ * reports a selector that cannot be found while the page looks fine. Escape is what ZK's own
+ * `escPressed_` closes with; the body click covers the case where focus is not in the widget.
+ */
+async function closePopup(page) {
+    try {
+        await page.keyPress('Escape');
+    } catch {
+        // A closed page or a frame without focus: the click below still closes the popup.
+    }
+    try {
+        await page.evaluate(() => {
+            const body = document.body;
+            if (body && typeof body.click === 'function') {
+                body.click();
+            }
+        });
+    } catch {
+        // Nothing left to close on a page that is going away.
+    }
+}
+
+/**
  * Choose one option from a dropdown, the way the user did.
  * <p>
  * Stagehand's `selectOptionFromDropdown` sets the value of a native `<select>`. A ZK combobox is a
- * div with an input and a popup, so that call finds no `<select>` and returns an empty list of
+ * span with an input and a popup, so that call finds no `<select>` and returns an empty list of
  * selected values — `act` then reports success for a step that chose nothing, which is the exact
- * failure this step exists to avoid. The popup's own items are clicked instead, so the server
+ * failure this step exists to avoid. The popup's own rows are pressed instead, so the server
  * receives the select event it expects.
  * <p>
- * The popup renders after the press that opens it, so this is two page calls with a short wait
- * between them rather than one that polls inside the page.
+ * The popup renders after the press that opens it and there is no request to wait on, so the rows
+ * are polled rather than slept for: a fixed wait is either too short on a slow machine or wasted on
+ * a fast one.
  *
  * @returns {Promise<'ok'|'missing'|'no-option'>}
  */
@@ -1308,51 +1453,52 @@ async function chooseOption(page, value) {
     if (!wanted) {
         return 'no-option';
     }
-    const opened = await page.evaluate((text) => {
-        const flat = (input) => String(input == null ? '' : input).replace(/\s+/g, ' ').trim();
+    const opened = await page.evaluate((payload) => {
         const target = document.querySelector('[data-myappx-target="1"]');
         if (!target || (target.getClientRects && target.getClientRects().length === 0)) {
             return 'missing';
         }
+
         // The marked node may be the wrapper, the input, or the button: the selector the step froze
         // names whichever carried `instanceName`, and ZK puts it on different nodes per render.
-        const widget = (target.closest && target.closest('.z-combobox, .z-bandbox')) || target;
-        let native = null;
-        if (target.matches && target.matches('select')) {
-            native = target;
-        } else if (target.querySelector) {
-            native = target.querySelector('select');
-        }
+        const wrapper = (target.closest && target.closest(payload.combo)) || target;
+        const native = (target.matches && target.matches('select')) ? target : target.querySelector('select');
         if (native) {
-            const same = (each) => flat(each.textContent) === text || flat(each.value) === text;
-            const option = Array.from(native.options).find(same);
-            if (!option) {
-                return 'no-option';
-            }
-            native.value = option.value;
-            native.dispatchEvent(new Event('change', {bubbles: true}));
-            return 'ok';
+            return 'native';
         }
-        const button = widget.querySelector ? widget.querySelector('.z-combobox-button, .z-bandbox-button') : null;
-        (button || widget).click();
+        const button = wrapper.querySelector ? wrapper.querySelector('.z-combobox-button, .z-bandbox-button') : null;
+        (button || wrapper).click();
         return 'opened';
-    }, wanted);
-    if (opened !== 'opened') {
-        return opened;
+    }, {combo: '.z-combobox, .z-bandbox'});
+    if (opened === 'missing') {
+        return 'missing';
     }
-    await page.waitForTimeout(SELECT_POPUP_WAIT_MS);
-    return page.evaluate((text) => {
-        const flat = (input) => String(input == null ? '' : input).replace(/\s+/g, ' ').trim();
-        const laid = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
-        const items = Array.from(document.querySelectorAll('.z-comboitem, .z-select-item')).filter(laid);
-        const same = items.find((item) => flat(item.textContent) === text);
-        const match = same || items.find((item) => flat(item.textContent).indexOf(text) >= 0);
-        if (!match) {
+    if (opened === 'native') {
+        const options = await page.evaluate(() => {
+            const select = document.querySelector('[data-myappx-target="1"] select, select[data-myappx-target="1"]');
+            return select ? Array.from(select.options).map((each) => String(each.textContent || '').trim()) : [];
+        });
+        const index = pickOption(options, wanted);
+        if (index < 0) {
             return 'no-option';
         }
-        match.click();
+        await page.evaluate((at) => {
+            const select = document.querySelector('[data-myappx-target="1"] select, select[data-myappx-target="1"]');
+            if (!select) {
+                return;
+            }
+            select.selectedIndex = at;
+            select.dispatchEvent(new Event('change', {bubbles: true}));
+        }, index);
         return 'ok';
-    }, wanted);
+    }
+    const rows = await readOptions(page);
+    const index = pickOption(rows, wanted);
+    if (index < 0 || !await pressOption(page, index, rows[index])) {
+        await closePopup(page);
+        return 'no-option';
+    }
+    return 'ok';
 }
 
 /**
@@ -1519,12 +1665,17 @@ async function run(params) {
                         steps.push({seq, ok: true, description: action.description || ''});
                         continue;
                     }
-                    const message = chosen === 'no-option'
-                        ? `the dropdown has no option ${filled}`
-                        : 'the step points at a control this window does not have';
+
+                    // Two different refusals, and the card shows them differently: a dropdown that
+                    // no longer lists the recorded option means the template is stale (re-record),
+                    // while a control the window does not have is the same class of miss as a
+                    // selector that no longer resolves.
+                    const missingOption = chosen === 'no-option';
+                    const message = missingOption ?
+                        `the dropdown has no option ${filled}` :
+                        'the step points at a control this window does not have';
                     steps.push({seq, ok: false, description: action.description || '', error: message});
-                    const code = chosen === 'no-option' ? 'selector not found' : message;
-                    return {ok: false, error: code, message, steps};
+                    return {ok: false, error: missingOption ? 'no-option' : message, message, steps};
                 }
                 result = await stagehand.act({
                     description: action.description || '',

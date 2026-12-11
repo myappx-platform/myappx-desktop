@@ -9,6 +9,7 @@ const {
     looksVolatileId,
     missingSlots,
     observeStop,
+    pickOption,
     pickTargetWindow,
     pickWebuiPage,
     receiptSelector,
@@ -217,6 +218,35 @@ describe('stagehand host rules', () => {
         expect(selectDescription('HQ Transit', 'HQ Transit')).toBe('HQ Transit');
         expect(selectDescription('', 'HQ Transit')).toBe('HQ Transit');
         expect(selectDescription('存储仓库或服务点', '')).toBe('存储仓库或服务点');
+    });
+
+    it('presses the option the step named, not a longer one that starts the same', () => {
+        const options = ['HQ Transit Depot', 'HQ Transit', 'Headquarters'];
+
+        // Exact wins even when a longer option appears first: choosing HQ must not pick the depot.
+        expect(pickOption(options, 'HQ Transit')).toBe(1);
+        expect(pickOption(options, 'HQ Transit Depot')).toBe(0);
+
+        // Case and collapsed whitespace are the same option: a ZK row renders with breaks and
+        // padding that the recorded text does not have.
+        expect(pickOption(['HQ  Transit'], 'hq transit')).toBe(0);
+        expect(pickOption([' hq transit '], 'HQ Transit')).toBe(0);
+        expect(pickOption(['HQ\nTransit'], 'HQ Transit')).toBe(0);
+
+        // A row that only contains the wanted text is the fallback, used when nothing matches
+        // exactly; the label beside a description is the case this exists for.
+        expect(pickOption(['HQ Transit · 主仓'], 'HQ Transit')).toBe(0);
+
+        // Nothing matches: -1, and the caller reports the option it could not find.
+        expect(pickOption(['Headquarters'], 'HQ Transit')).toBe(-1);
+        expect(pickOption([], 'HQ Transit')).toBe(-1);
+        expect(pickOption(options, '')).toBe(-1);
+        expect(pickOption(options, '   ')).toBe(-1);
+        expect(pickOption(undefined, 'HQ Transit')).toBe(-1);
+
+        // An empty row is not a match for an empty request: pressing the first blank row would
+        // choose something the operator never saw.
+        expect(pickOption(['', 'HQ'], '')).toBe(-1);
     });
 
     it('locates a control by what it is, not by where it sits', () => {

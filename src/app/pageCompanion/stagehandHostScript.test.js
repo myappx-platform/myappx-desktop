@@ -124,12 +124,44 @@ describe('page companion host source', () => {
         expect(source).toContain("push('select'");
 
         // Stagehand's dropdown handler sets a native `<select>`. A ZK combobox is not one, so the
-        // call chose nothing and still reported success; the popup's own items are clicked instead.
+        // call chose nothing and still reported success; the popup's own rows are pressed instead.
         expect(source).toContain('async function chooseOption(');
         expect(source).toContain("action.method === 'select'");
 
         // The value is what was chosen, and the description keeps both ends.
         expect(source).toContain('selectDescription(');
+
+        // A bandbox's rows are plain listbox items, which are only options inside its own panel.
+        expect(source).toContain('.z-bandpopup .z-listitem');
+        expect(source).not.toContain('.z-select-item');
+        expect(source).not.toContain('.z-chosenbox-item');
+    });
+
+    it('finds the field a popup belongs to without the ZK widget tree', () => {
+        if (!source) {
+            return;
+        }
+
+        // ZK moves a popup to `document.body` when it opens, so `closest('.z-combobox')` is null
+        // for every option by the time one is pressed. The wrapper points at its popup with
+        // `aria-owns`, which survives the move and is plain DOM: without it the only way back to
+        // the field is ZK's private widget tree, and a change there would silently drop the step.
+        expect(source).toContain('aria-owns');
+        expect(source).toContain('const ownerOf = (option) =>');
+    });
+
+    it('closes a popup it could not choose from, and polls for the rows', () => {
+        if (!source) {
+            return;
+        }
+
+        // A popup left open is position:absolute on body at the highest z-index: it covers the next
+        // step's target, and that click lands on the popup instead of the control. The rows are
+        // polled rather than slept for, because a fixed wait is either too short or wasted.
+        expect(source).toContain('async function closePopup(');
+        expect(source).toContain('SELECT_POPUP_POLL_MS');
+        expect(source).toContain('SELECT_POPUP_INTERVAL_MS');
+        expect(source).not.toContain('SELECT_POPUP_WAIT_MS');
     });
 
     it('names a combobox by its title, not by the options it contains', () => {
