@@ -21,6 +21,7 @@ const {
     isDataRow,
     ROW_EDITOR_SELECTOR,
     recordedMethod,
+    recordedTextSlot,
     selectorMatchesMark,
     selectDescription,
     slotNameFor,
@@ -165,8 +166,8 @@ describe('stagehand host rules', () => {
         expect(kept.map((item) => item.event)).toEqual(['change', 'click']);
         expect(kept[1].id).toBe('Refresh');
 
-        // No slot name: the recording names the first change after its own column, so the click
-        // that only focused that field is still a duplicate.
+        // No slot name: each change is saved as its own slot, so the click that only focused
+        // that field is still a duplicate.
         expect(withoutFocusClicks(events, '', {firstFillSlots: true}).map((item) => item.event)).
             toEqual(['change', 'click']);
 
@@ -179,6 +180,28 @@ describe('stagehand host rules', () => {
             {...row, event: 'click'},
             {...row, event: 'dblclick'},
         ], 'name')).toHaveLength(2);
+
+        // A later field is a slot too, so the click that only focused it is dropped as well.
+        const code = {instanceName: 'Value', label: '编码'};
+        expect(withoutFocusClicks([
+            {...name, event: 'click'},
+            {...name, event: 'change', value: 'Patio'},
+            {...code, event: 'click'},
+            {...code, event: 'change', value: 'P'},
+        ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['change', 'change']);
+
+        // A click with nothing typed after it is the step.
+        expect(withoutFocusClicks([
+            {...refresh, event: 'click'},
+        ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['click']);
+
+        // Text typed into a lookup and not picked from a list is a slot. The opening click only
+        // focused the field.
+        const box = {instanceName: 'C_BPartner_ID', title: '业务伙伴', label: '业务伙伴', combobox: true};
+        expect(withoutFocusClicks([
+            {...box, event: 'click'},
+            {...box, event: 'change', value: 'Patio'},
+        ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['change']);
     });
 
     it('matches an observed selector by the recorded column or button name', () => {
@@ -569,6 +592,32 @@ describe('stagehand host rules', () => {
         ])).toBe('settled');
     });
 
+    it('does not let a desktop request hold a grid that has already redrawn', () => {
+        // The rows left the first frame and then held still. `zAu.processing()` is the whole
+        // desktop, so a heartbeat or a detail panel arriving after that must not restart the
+        // wait. The idle window is what separates "just changed" from "done changing".
+        const before = {at: 0, grids: 1, signature: '8\nHQ | Oak', mask: false, zkBusy: false};
+        const landed = {at: 200, grids: 1, signature: '2\nHQ | Chair', mask: false, zkBusy: true};
+        expect(gridSettleDecision([before, landed])).toBe('pending');
+        expect(gridSettleDecision([
+            before,
+            landed,
+            {...landed, at: 200 + 250},
+        ])).toBe('settled');
+    });
+
+    it('keeps waiting while a queued request has not changed the rows', () => {
+        // Nothing has replaced the first frame. Desktop busy here is the refresh itself, and
+        // reading now would report the pre-refresh table. Time alone does not end that wait.
+        const same = {at: 0, grids: 1, signature: '8\nHQ | Oak', mask: false, zkBusy: true};
+        expect(gridSettleDecision([
+            same,
+            {...same, at: 500},
+            {...same, at: 1500},
+            {...same, at: 3000},
+        ])).toBe('pending');
+    });
+
     it('settles at once when the surface has no visible grid', () => {
         expect(gridSettleDecision([{at: 0, grids: 0, signature: '', mask: false}])).toBe('settled');
         expect(gridSettleDecision([])).toBe('pending');
@@ -694,6 +743,43 @@ describe('stagehand host rules', () => {
             {...warehouse, event: 'click', label: '存储仓库或服务点'},
             {...other, event: 'select', value: 'Patio', label: '产品'},
         ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['click', 'select']);
+
+        // A change on the same control between the opening click and the select is the same step.
+        expect(withoutFocusClicks([
+            {...warehouse, event: 'click', label: '存储仓库或服务点'},
+            {...warehouse, event: 'change', value: 'HQ Transit', label: '存储仓库或服务点'},
+            {...warehouse, event: 'select', value: 'HQ Transit', label: '存储仓库或服务点'},
+        ], '', {firstFillSlots: true}).map((item) => item.event)).toEqual(['select']);
+    });
+
+    it('names every committed text field as its own slot', () => {
+        const taken = {};
+        const value = recordedTextSlot({event: 'change', instanceName: 'Value', value: 'P'}, taken);
+        expect(value).toEqual({
+            slot: 'Value',
+            sample: 'P',
+            selector: "xpath=//*[@instanceName='Value']",
+        });
+        taken[value.slot] = value.selector;
+
+        const name = recordedTextSlot({event: 'change', instanceName: 'Name', value: 'Patio'}, taken);
+        expect(name.slot).toBe('Name');
+        expect(name.sample).toBe('Patio');
+        taken[name.slot] = name.selector;
+
+        // The same field keeps its slot; the caller replaces the sample.
+        const again = recordedTextSlot({event: 'change', instanceName: 'Name', value: 'Chair'}, taken);
+        expect(again.slot).toBe('Name');
+        expect(again.sample).toBe('Chair');
+
+        expect(recordedTextSlot({event: 'change', instanceName: 'Name', value: '  '}, taken)).toBeNull();
+
+        // A lookup the operator typed into is a slot. The select path, not this one, owns a choice.
+        const lookup = recordedTextSlot({
+            event: 'change', instanceName: 'C_BPartner_ID', value: 'Patio', combobox: true,
+        }, taken);
+        expect(lookup.slot).toBe('C_BPartner_ID');
+        expect(lookup.sample).toBe('Patio');
     });
 
     it('knows the oId family the form and window renderers use', () => {

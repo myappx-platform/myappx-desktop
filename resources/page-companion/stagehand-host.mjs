@@ -13,7 +13,6 @@ import {
     gridSettleDecision,
     isPositionSelector,
     selectorMatchesMark,
-    slotNameFor,
     alignVariables,
     isShell,
     missingSlots,
@@ -37,6 +36,7 @@ import {
     receiptTitle,
     recordedDescription,
     recordedMethod,
+    recordedTextSlot,
     scopeSelector,
     withoutFocusClicks,
     scrub,
@@ -602,8 +602,14 @@ async function readReceipt(page, token) {
  * no client rect. Filter rows are excluded too, by the shared rule, so the signature tracks the
  * table and not the parameter panel that sits above it and never changes.
  *
- * The busy mask is read from the whole document, because `Clients.showBusy` hangs it on the page
- * rather than inside the window. It is a hint only: ZK draws it after `zk.procDelay` (900ms by
+ * The signature is the result grid only: the visible listbox or grid that has a header and the
+ * most data rows, which is the grid {@link receiptTableOf} will read. A detail panel under it
+ * loads on its own request; folding its rows into the signature kept a finished main table
+ * looking like it was still redrawing. A window with grids but no header keeps the old signature
+ * over every grid. No grid at all is reported as none, and the decision then settles at once.
+ *
+ * The busy mask is read on that same grid. `Clients.showBusy` on the rest of the desktop is not
+ * this table painting. The mask is still only a hint: ZK draws it after `zk.procDelay` (900ms by
  * default), so an early look will not see one and the quiet window has to cover that gap.
  *
  * @returns {Promise<{at: number, grids: number, signature: string, mask: boolean}>}
@@ -629,15 +635,30 @@ async function sampleGrid(page, selector) {
         const isData = (row, listbox) => (listbox
             ? true
             : !row.querySelector(args.editor));
-        const grids = Array.from(active.querySelectorAll(args.grids)).filter(visible);
-        const rows = [];
-        grids.forEach((grid) => {
+        const dataRows = (grid) => {
             const listbox = Boolean(grid.matches && grid.matches('.z-listbox'));
-            Array.from(grid.querySelectorAll(args.row)).forEach((row) => {
-                if (visible(row) && isData(row, listbox)) {
-                    rows.push(row);
-                }
-            });
+            return Array.from(grid.querySelectorAll(args.row)).filter((row) => visible(row) && isData(row, listbox));
+        };
+        const grids = Array.from(active.querySelectorAll(args.grids)).filter(visible);
+        // Same pick as receiptTableOf: a header marks the result, and the data-row count breaks
+        // a tie. The first such grid wins when the counts match.
+        let chosen = null;
+        let chosenRows = -1;
+        grids.forEach((grid) => {
+            const headers = Array.from(grid.querySelectorAll(args.columns)).filter(visible);
+            if (headers.length === 0) {
+                return;
+            }
+            const count = dataRows(grid).length;
+            if (count > chosenRows) {
+                chosen = grid;
+                chosenRows = count;
+            }
+        });
+        const rows = [];
+        const scoped = chosen ? [chosen] : grids;
+        scoped.forEach((grid) => {
+            dataRows(grid).forEach((row) => rows.push(row));
         });
         const textOf = (row) => (row && row.textContent ? row.textContent : '').
             replace(/\s+/g, ' ').
@@ -645,16 +666,18 @@ async function sampleGrid(page, selector) {
             slice(0, 80);
         const first = rows.length > 0 ? textOf(rows[0]) : '';
         const last = rows.length > 0 ? textOf(rows[rows.length - 1]) : '';
+        const maskRoot = chosen || document;
         return {
-            grids: grids.length,
+            grids: chosen ? 1 : grids.length,
             signature: `${rows.length}\n${first}\n${last}`,
-            mask: Array.from(document.querySelectorAll(args.mask)).some(visible),
+            mask: Array.from(maskRoot.querySelectorAll(args.mask)).some(visible),
             zkBusy,
         };
     }, {
         root: selector,
         grids: RECEIPT_GRID_SELECTOR,
         row: RECEIPT_ROW_SELECTOR,
+        columns: RECEIPT_COLUMN_SELECTOR,
         mask: RECEIPT_BUSY_SELECTOR,
         editor: ROW_EDITOR_SELECTOR,
     });
@@ -1221,14 +1244,25 @@ async function fillUnmarked(stagehand, page, actions, params) {
     return {actions: kept, dropped};
 }
 
-/** Turn the raw page facts into frozen actions, dropping what a replay must not carry. */
+/**
+ * Turn the raw page facts into frozen actions, dropping what a replay must not carry.
+ * <p>
+ * Each non-empty text field is its own slot, named after that field's column. A name supplied
+ * when recording started is not used: it would rename only the first field.
+ *
+ * @param {Array<object>} events raw page events
+ * @param {string} slot unused; kept so callers that still pass a name do not change
+ */
 function keepRecorded(events, slot) {
     const actions = [];
-    let slotUsed = false;
+    const taken = {};
+    const fillIndex = {};
+    // Each field is named after its own column. The argument stays so a caller that still passes
+    // a name does not have to change; that name is not applied.
+    void slot;
 
     // A click that only focused a field is dropped when the change on that same field is kept.
-    // The first change is always a slot (named after its column when none was supplied).
-    for (const item of withoutFocusClicks(events, slot, {firstFillSlots: true})) {
+    for (const item of withoutFocusClicks(events, '', {firstFillSlots: true})) {
         const method = recordedMethod(item.event);
         if (!method) {
             continue;
@@ -1258,19 +1292,32 @@ function keepRecorded(events, slot) {
             marks.title = title;
         }
         if (method === 'fill') {
-            // The first text change becomes a slot named after the column. Later changes are not
-            // frozen, so a typed value never becomes part of the template.
-            const slotName = slotNameFor(slot, column);
-            if (slotUsed || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(slotName)) {
+            // Every committed text field is a slot. The sample is the text the operator typed; it
+            // is the default, and it is stripped before the action is stored. The same field keeps
+            // one step and the later sample replaces the earlier one.
+            const text = recordedTextSlot(item, taken);
+            if (!text) {
                 continue;
             }
-            if (!selector) {
-                actions.push({description, method: 'fill', selector: '', arguments: [`%${slotName}%`], needsMark: true, ...marks});
-                slotUsed = true;
+            const prior = fillIndex[text.slot];
+            if (prior != null) {
+                actions[prior].sample = text.sample;
                 continue;
             }
-            slotUsed = true;
-            actions.push({description, method: 'fill', selector, arguments: [`%${slotName}%`], ...marks});
+            taken[text.slot] = text.selector;
+            const action = {
+                description,
+                method: 'fill',
+                selector: text.selector,
+                arguments: [`%${text.slot}%`],
+                sample: text.sample,
+                ...marks,
+            };
+            if (!text.selector) {
+                action.needsMark = true;
+            }
+            fillIndex[text.slot] = actions.length;
+            actions.push(action);
             continue;
         }
         if (method === 'select') {

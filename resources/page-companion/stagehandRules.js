@@ -373,12 +373,54 @@ function recordableEvent(item) {
 }
 
 /**
+ * The next raw event a replay would keep, skipping ones that never become a step.
+ *
+ * @param {Array<object>} list raw page events
+ * @param {number} index the event to look past
+ * @returns {object|null}
+ */
+function nextRecordable(list, index) {
+    for (let j = index + 1; j < list.length; j += 1) {
+        if (recordableEvent(list[j])) {
+            return list[j];
+        }
+    }
+    return null;
+}
+
+/**
+ * Whether a select on this same control follows, with only events on that control in between.
+ * <p>
+ * A change can sit between the click that opens a list and the select that picks the option.
+ * Looking only at the immediate next event kept that opening click.
+ *
+ * @param {Array<object>} list raw page events
+ * @param {number} index the event to look past
+ * @param {string} selector the control this event named
+ * @returns {boolean}
+ */
+function selectFollows(list, index, selector) {
+    for (let j = index + 1; j < list.length; j += 1) {
+        const next = recordableEvent(list[j]);
+        if (!next) {
+            continue;
+        }
+        if (next.selector !== selector) {
+            return false;
+        }
+        if (next.method === 'select') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Drop a click that only placed the caret in a field, and a click that repeats the step before it.
  * <p>
- * Focusing the name box and then typing fires a click and then a change on the same control.
- * Keeping both made that one field into two steps. The click stays when the change will not be
- * saved (no slot name, or the slot was already used), because then the click is the only record
- * of the control.
+ * Focusing a box and then typing fires a click and then a change on the same control. Every such
+ * click is dropped when the change will be saved as its own slot. The click stays when text
+ * changes are not saved at all, because then the click is the only record of the control.
  * <p>
  * The second rule is about a control pressed more than once: ZK fires a click for the press and the
  * page may repaint the button underneath it, so one Refresh could arrive as two identical clicks
@@ -388,12 +430,12 @@ function recordableEvent(item) {
  * <p>
  * A choice from a dropdown is one step, not two. The click that opens the list and the select that
  * picks the option name the same control (the option is a descendant of the combobox), so the click
- * is dropped when a select on that control follows it. A change the combobox then reports for the
- * chosen text is dropped too: the select already carries the value.
+ * is dropped when a select on that control follows it, even if a change on that control sits
+ * between them. That change is dropped too: the select already carries the value.
  *
  * @param {Array<object>} events raw page events
  * @param {string} slot slot name for the first text change, or '' when clicks are all that is kept
- * @param {{firstFillSlots?: boolean}} [options] {@code firstFillSlots} when the first change will
+ * @param {{firstFillSlots?: boolean}} [options] {@code firstFillSlots} when each change will
  *        become a slot named after its own column, so the pairing holds with no name supplied
  * @returns {Array<object>} the events, without those focus clicks and repeated steps
  */
@@ -401,7 +443,6 @@ function withoutFocusClicks(events, slot, options) {
     const list = Array.isArray(events) ? events : [];
     const slotName = String(slot || '').trim();
     const templates = Boolean(slotName) || Boolean(options && options.firstFillSlots);
-    let slotUsed = false;
     const drop = new Set();
 
     // The previous step that survived, for the repeat rule. A fill is never a repeat target:
@@ -413,15 +454,12 @@ function withoutFocusClicks(events, slot, options) {
             continue;
         }
         if (current.method === 'click') {
-            let next = null;
-            for (let j = i + 1; j < list.length; j += 1) {
-                next = recordableEvent(list[j]);
-                if (next) {
-                    break;
-                }
-            }
-            if (next && next.method === 'fill' && next.selector === current.selector &&
-                    templates && !slotUsed) {
+            const nextItem = nextRecordable(list, i);
+            const next = nextItem ? recordableEvent(nextItem) : null;
+            // A lookup the operator typed into, and did not pick from, is a text slot. The click
+            // only placed the caret. A select that follows on this control still drops the click
+            // below, together with the change.
+            if (next && next.method === 'fill' && next.selector === current.selector && templates) {
                 drop.add(i);
                 continue;
             }
@@ -430,11 +468,16 @@ function withoutFocusClicks(events, slot, options) {
             // control: the option lives inside the combobox the click landed on. Keeping the click
             // recorded a step that opened the list and chose nothing, so a template that looked
             // like "pick the warehouse" replayed as "show the warehouse list" and the next step
-            // ran against an empty filter.
-            if (next && next.method === 'select' && next.selector === current.selector) {
+            // ran against an empty filter. A change on that control between the two is not a
+            // different step, so the scan does not stop there.
+            if (selectFollows(list, i, current.selector)) {
                 drop.add(i);
                 continue;
             }
+        }
+        if (current.method === 'fill' && selectFollows(list, i, current.selector)) {
+            drop.add(i);
+            continue;
         }
         if (last && current.method === 'fill' && last.method === 'select' &&
                 current.selector === last.selector) {
@@ -450,11 +493,51 @@ function withoutFocusClicks(events, slot, options) {
             continue;
         }
         last = current;
-        if (current.method === 'fill' && templates && !slotUsed) {
-            slotUsed = true;
-        }
     }
     return list.filter((item, index) => !drop.has(index));
+}
+
+/**
+ * The slot a committed text change becomes, or null when this change is not kept.
+ * <p>
+ * An empty commit is not a slot. A change that belongs to a dropdown never reaches here: the
+ * caller drops it when a select on that control carries the chosen text. Text typed into a
+ * lookup and left there is a slot, the same as any other field. The same control reuses its
+ * slot, so a later edit only replaces the sample. Two controls that cannot be named from a
+ * column get {@code value}, then {@code value2}.
+ *
+ * @param {object} item a page event
+ * @param {Object<string, string>} taken slot name to the selector that already owns it
+ * @returns {{slot: string, sample: string, selector: string}|null}
+ */
+function recordedTextSlot(item, taken) {
+    if (!item || recordedMethod(item.event) !== 'fill') {
+        return null;
+    }
+    const sample = clipMark(item.value || '', 'description');
+    if (!sample) {
+        return null;
+    }
+    const column = String(item.instanceName || '').trim();
+    const base = slotNameFor('', column);
+    if (!(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(base)) {
+        return null;
+    }
+    const selector = controlSelector(item) || '';
+    const names = taken || {};
+    let slot = base;
+    if (names[slot] !== undefined && names[slot] !== selector) {
+        let n = 2;
+        slot = base + n;
+        while (names[slot] !== undefined && names[slot] !== selector) {
+            n += 1;
+            slot = base + n;
+            if (!(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(slot)) {
+                return null;
+            }
+        }
+    }
+    return {slot, sample, selector};
 }
 
 /**
@@ -830,6 +913,7 @@ module.exports = {
     recordedDescription,
     recordedMethod,
     selectDescription,
+    recordedTextSlot,
     withoutFocusClicks,
     scopeSelector,
     scrub,

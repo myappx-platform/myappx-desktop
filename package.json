@@ -194,5 +194,11 @@
   },
   "overrides": {
     "yauzl": "3.3.1"
+  },
+  "allowScripts": {
+    "koffi@3.1.1": true,
+    "registry-js@1.16.1": true,
+    "windows-focus-assist@1.4.0": true,
+    "electron-winstaller@5.4.0": true
   }
 }

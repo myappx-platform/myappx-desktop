@@ -521,7 +521,7 @@ export const pageObserveSchema = Joi.object({
 });
 
 /**
- * A step recording. {@code slot} is optional: without it the first text change is named after its
+ * A step recording. {@code slot} is optional and unused: each text change is named after its own
  * column. {@code endpoint} and {@code token} are optional too: with them the host makes one
  * observation after the stop to name controls that had no stable mark.
  */

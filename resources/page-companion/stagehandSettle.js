@@ -118,11 +118,14 @@ function isDataRow(row, listbox) {
  * - the frame has no visible listbox or grid
  * - the signature changed from the first frame and then held still for one more look, with nothing
  *   in flight
+ * - the signature changed from the first frame and then held still for {@link #GRID_SETTLE_IDLE_MS}
+ *   with no mask on this grid, even while `zAu.processing()` is still true. That flag is the whole
+ *   desktop: a heartbeat or a detail panel must not throw away a redraw this grid has already shown
  * - the signature never changed but the table has held still for {@link #GRID_SETTLE_IDLE_MS} while
  *   the page said no request was in flight, or for {@link #GRID_SETTLE_QUIET_MS} when it could not
  *
- * A mask or a queued request keeps the wait going: while either is up the rows on screen are the
- * old ones, even if they have been the same for a while.
+ * A mask on this grid keeps the wait going. So does a queued request while the rows are still the
+ * first frame's: those are the pre-refresh rows, and reading them would report the old result.
  *
  * @param {Array<{at?: number, grids?: number, signature?: string, mask?: boolean,
  *                zkBusy?: boolean}>} samples looks so far, oldest first
@@ -137,7 +140,8 @@ function gridSettleDecision(samples) {
     if ((Number(first.grids) || 0) <= 0) {
         return 'settled';
     }
-    let previous = String(first.signature || '');
+    const origin = String(first.signature || '');
+    let previous = origin;
 
     // When the current signature was first seen, so an unchanged table can be timed.
     let quietSince = Number(first.at) || 0;
@@ -154,10 +158,13 @@ function gridSettleDecision(samples) {
         }
         const at = Number(now.at) || quietSince;
         const signature = String(now.signature || '');
-        if (isBusy(now)) {
-            // The rows behind a mask, or while a request is queued, are the old ones whatever they
-            // look like. Nothing seen so far proves the server answered, so the redraw flag and the
-            // quiet clock restart.
+        const changed = signature !== origin;
+        // A mask is this grid painting. Desktop-wide `zAu.processing()` is not, once the rows
+        // have already left the first frame: the panel heartbeat and a detail query share that
+        // flag with the refresh, and treating every one of them as a restart held a finished
+        // table until the ceiling. While the rows are still the first frame's, the flag stays
+        // a block, so the pre-refresh table is not read as the result.
+        if (now.mask || (now.zkBusy === true && !changed)) {
             previous = signature;
             redrawn = false;
             quietSince = at;
@@ -183,6 +190,14 @@ function gridSettleDecision(samples) {
             previous = signature;
             redrawn = true;
             quietSince = at;
+            continue;
+        }
+        if (redrawn && now.zkBusy === true) {
+            // The new rows have held still through a desktop AU that is not this grid. One poll
+            // is not enough while that flag is up; the idle window is.
+            if (at - quietSince >= GRID_SETTLE_IDLE_MS) {
+                return 'settled';
+            }
             continue;
         }
         if (redrawn) {
