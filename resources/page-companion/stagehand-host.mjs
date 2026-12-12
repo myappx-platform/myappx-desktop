@@ -37,6 +37,8 @@ import {
     recordedDescription,
     recordedMethod,
     recordedTextSlot,
+    recordedSelectSlot,
+    rememberSelect,
     scopeSelector,
     withoutFocusClicks,
     scrub,
@@ -1257,6 +1259,7 @@ function keepRecorded(events, slot) {
     const actions = [];
     const taken = {};
     const fillIndex = {};
+    const selectIndex = {};
     // Each field is named after its own column. The argument stays so a caller that still passes
     // a name does not have to change; that name is not applied.
     void slot;
@@ -1321,12 +1324,18 @@ function keepRecorded(events, slot) {
             continue;
         }
         if (method === 'select') {
-            // The choice is part of the step: a dropdown recorded as a click replayed as "open the
-            // list", so the filter stayed empty and the next step ran against everything. The
-            // argument is the option's own text, and the description names both ends so the card
-            // reads as a choice instead of a click on the field.
+            // A dropdown is a slot when the field can be named. The argument is the placeholder and
+            // the sample is the option, so the run card can offer a dropdown instead of replaying
+            // one frozen choice. The description stays the field name: the option is chosen per run.
+            // A control that cannot be named keeps the option text in the argument, which is what a
+            // choice was before it became a slot.
             const value = clipMark(item.value || '', 'description');
             if (!value) {
+                continue;
+            }
+            const picked = recordedSelectSlot(item, taken);
+            if (picked) {
+                rememberSelect(actions, selectIndex, taken, picked, description, marks);
                 continue;
             }
             const chosen = clipMark(selectDescription(description, value), 'description');

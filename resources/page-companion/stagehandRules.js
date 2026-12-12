@@ -504,7 +504,7 @@ function withoutFocusClicks(events, slot, options) {
  * caller drops it when a select on that control carries the chosen text. Text typed into a
  * lookup and left there is a slot, the same as any other field. The same control reuses its
  * slot, so a later edit only replaces the sample. Two controls that cannot be named from a
- * column get {@code value}, then {@code value2}.
+ * column get {@code field}, then {@code field2}. The number only keeps them apart.
  *
  * @param {object} item a page event
  * @param {Object<string, string>} taken slot name to the selector that already owns it
@@ -524,20 +524,81 @@ function recordedTextSlot(item, taken) {
         return null;
     }
     const selector = controlSelector(item) || '';
-    const names = taken || {};
-    let slot = base;
-    if (names[slot] !== undefined && names[slot] !== selector) {
-        let n = 2;
-        slot = base + n;
-        while (names[slot] !== undefined && names[slot] !== selector) {
-            n += 1;
-            slot = base + n;
-            if (!(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(slot)) {
-                return null;
-            }
-        }
+    const slot = allocateRecordedSlot(base, selector, taken);
+    if (!slot) {
+        return null;
     }
     return {slot, sample, selector};
+}
+
+/**
+ * The slot a dropdown choice becomes, or null when the choice cannot be named.
+ * <p>
+ * The same contract as {@link recordedTextSlot}. The sample is the option's own text, and the
+ * slot is the field's column, so a later run can show a dropdown instead of replaying one frozen
+ * option. A control with no stable selector stays null: the caller then freezes the option text,
+ * which is the behaviour a choice had before it became a slot. A field with no instance name is
+ * still a slot — {@code field}, then {@code field2} — because the selector can come from its title.
+ *
+ * @param {object} item a page event whose event is {@code select}
+ * @param {Object<string, string>} taken slot name to the selector that already owns it
+ * @returns {{slot: string, sample: string, selector: string}|null}
+ */
+function recordedSelectSlot(item, taken) {
+    if (!item || recordedMethod(item.event) !== 'select') {
+        return null;
+    }
+    const sample = clipMark(item.value || '', 'description');
+    if (!sample) {
+        return null;
+    }
+    const selector = controlSelector(item) || '';
+    if (!selector) {
+        return null;
+    }
+    const column = String(item.instanceName || '').trim();
+    const base = slotNameFor('', column);
+    if (!(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(base)) {
+        return null;
+    }
+    const slot = allocateRecordedSlot(base, selector, taken);
+    if (!slot) {
+        return null;
+    }
+    return {slot, sample, selector};
+}
+
+/**
+ * Keep one select step per slot.
+ * <p>
+ * A second choice on the same field replaces the first, the way a second edit of a text field
+ * replaces its sample. The description is the field name only: the option is the sample, and
+ * freezing it into the description would keep naming an option the next run may not choose.
+ *
+ * @param {Array<object>} actions the steps gathered so far
+ * @param {Object<string, number>} selectIndex slot name to the index of its step
+ * @param {Object<string, string>} taken slot name to the selector that owns it
+ * @param {{slot: string, sample: string, selector: string}} picked the choice
+ * @param {string} description the field name
+ * @param {object} marks column, button and title, when the control has them
+ */
+function rememberSelect(actions, selectIndex, taken, picked, description, marks) {
+    const action = {
+        description,
+        method: 'select',
+        selector: picked.selector,
+        arguments: [`%${picked.slot}%`],
+        sample: picked.sample,
+        ...(marks || {}),
+    };
+    const prior = selectIndex[picked.slot];
+    if (prior != null) {
+        actions[prior] = action;
+        return;
+    }
+    taken[picked.slot] = picked.selector;
+    selectIndex[picked.slot] = actions.length;
+    actions.push(action);
 }
 
 /**
@@ -703,13 +764,14 @@ function selectorMatchesMark(selector, mark) {
 }
 
 /**
- * The placeholder name for the first text change.
+ * The placeholder name for one control.
  * <p>
- * A name the caller supplied is kept as-is, and a later check refuses one that is not a slot name.
- * A column that is empty, not Latin, or starts with a digit cannot be a slot name, so the fill
- * uses {@code value} instead of being dropped.
+ * A name the caller supplied is kept as-is. Recording never supplies one: each field is named
+ * from its own column. A column that is empty, not Latin, or starts with a digit cannot be a
+ * slot name, so the control uses {@code field}. A second such control is {@code field2}. Neither
+ * is {@code value}, which is the column {@code Value} once names are compared without case.
  *
- * @param {string} slot   the name supplied with the recording, or ''
+ * @param {string} slot   a name supplied by a caller, or ''
  * @param {string} column the control's instanceName
  * @returns {string} the slot name to freeze
  */
@@ -722,7 +784,52 @@ function slotNameFor(slot, column) {
     if ((/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(fromColumn)) {
         return fromColumn;
     }
-    return 'value';
+    return 'field';
+}
+
+/**
+ * A slot name that is not already used by a different control.
+ * <p>
+ * Names are compared without case, the same way the slot row is stored. {@code Field} and
+ * {@code field} are one key. The same selector keeps the spelling it already has.
+ *
+ * @param {string} base the column name, or {@code field}
+ * @param {string} selector the control this step points at
+ * @param {Object<string, string>} names slot name to the selector that already owns it
+ * @returns {string|null} the name to freeze, or null when no legal suffix is left
+ */
+function allocateRecordedSlot(base, selector, names) {
+    const book = names || {};
+    let slot = base;
+    let owner = ownedSlot(book, slot);
+    if (owner && owner.selector !== selector) {
+        let n = 2;
+        slot = base + n;
+        owner = ownedSlot(book, slot);
+        while (owner && owner.selector !== selector) {
+            n += 1;
+            slot = base + n;
+            owner = ownedSlot(book, slot);
+            if (!(/^[A-Za-z][A-Za-z0-9_]{0,40}$/).test(slot)) {
+                return null;
+            }
+        }
+    }
+    if (owner && owner.selector === selector) {
+        return owner.name;
+    }
+    return slot;
+}
+
+/** The slot already stored under this name, ignoring case, or null. */
+function ownedSlot(names, slot) {
+    const wanted = String(slot || '').toLowerCase();
+    for (const key of Object.keys(names || {})) {
+        if (key.toLowerCase() === wanted) {
+            return {name: key, selector: names[key]};
+        }
+    }
+    return null;
 }
 
 /**
@@ -914,6 +1021,8 @@ module.exports = {
     recordedMethod,
     selectDescription,
     recordedTextSlot,
+    recordedSelectSlot,
+    rememberSelect,
     withoutFocusClicks,
     scopeSelector,
     scrub,

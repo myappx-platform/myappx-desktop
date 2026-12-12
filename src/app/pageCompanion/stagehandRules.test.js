@@ -22,6 +22,8 @@ const {
     ROW_EDITOR_SELECTOR,
     recordedMethod,
     recordedTextSlot,
+    recordedSelectSlot,
+    rememberSelect,
     selectorMatchesMark,
     selectDescription,
     slotNameFor,
@@ -214,11 +216,34 @@ describe('stagehand host rules', () => {
         expect(selectorMatchesMark("xpath=//*[@instanceName='Name']", '')).toBe(false);
     });
 
-    it('names a digit-leading column as the value slot', () => {
+    it('names a column that is not a slot name as field', () => {
         expect(slotNameFor('', 'Name')).toBe('Name');
-        expect(slotNameFor('', '123Field')).toBe('value');
-        expect(slotNameFor('', '名称')).toBe('value');
+        expect(slotNameFor('', 'Value')).toBe('Value');
+        expect(slotNameFor('', '123Field')).toBe('field');
+        expect(slotNameFor('', '名称')).toBe('field');
         expect(slotNameFor('product', '123Field')).toBe('product');
+
+        const taken = {};
+        const first = recordedTextSlot({event: 'change', value: 'A', title: '一'}, taken);
+        expect(first.slot).toBe('field');
+        taken[first.slot] = first.selector;
+        const second = recordedTextSlot({event: 'change', value: 'B', title: '二'}, taken);
+        expect(second.slot).toBe('field2');
+
+        // Value is the column. An unnamed control must not share that key ignoring case.
+        const value = recordedTextSlot({event: 'change', instanceName: 'Value', value: 'P'}, {});
+        expect(value.slot).toBe('Value');
+        const unnamed = recordedTextSlot(
+            {event: 'change', value: 'X', title: '备注'},
+            {Value: value.selector});
+        expect(unnamed.slot.toLowerCase()).not.toBe('value');
+
+        // Field and field are one key, so the second control takes the next suffix.
+        const named = recordedTextSlot({event: 'change', instanceName: 'Field', value: 'A'}, {});
+        const other = recordedTextSlot(
+            {event: 'change', instanceName: 'field', value: 'B'},
+            {Field: named.selector});
+        expect(other.slot).toBe('field2');
     });
 
     it('records only a click, a double click, a committed text change and a choice', () => {
@@ -780,6 +805,46 @@ describe('stagehand host rules', () => {
         }, taken);
         expect(lookup.slot).toBe('C_BPartner_ID');
         expect(lookup.sample).toBe('Patio');
+    });
+
+    it('turns a dropdown into a slot and keeps the last choice', () => {
+        const taken = {};
+        const actions = [];
+        const selectIndex = {};
+        const first = recordedSelectSlot({
+            event: 'select',
+            instanceName: 'M_Warehouse_ID',
+            value: 'HQ Warehouse',
+            title: '存储仓库或服务点',
+            combobox: true,
+        }, taken);
+        expect(first).toEqual({
+            slot: 'M_Warehouse_ID',
+            sample: 'HQ Warehouse',
+            selector: "xpath=//*[@instanceName='M_Warehouse_ID']",
+        });
+        rememberSelect(actions, selectIndex, taken, first, '存储仓库或服务点', {column: 'M_Warehouse_ID'});
+
+        const second = recordedSelectSlot({
+            event: 'select',
+            instanceName: 'M_Warehouse_ID',
+            value: 'HQ Transit',
+        }, taken);
+        expect(second.slot).toBe('M_Warehouse_ID');
+        rememberSelect(actions, selectIndex, taken, second, '存储仓库或服务点', {column: 'M_Warehouse_ID'});
+        expect(actions).toHaveLength(1);
+        expect(actions[0].arguments).toEqual(['%M_Warehouse_ID%']);
+        expect(actions[0].sample).toBe('HQ Transit');
+        expect(actions[0].description).toBe('存储仓库或服务点');
+
+        // A control with no column is still a slot when its title can name it.
+        const titled = recordedSelectSlot({event: 'select', value: 'Patio', title: '产品'}, {});
+        expect(titled.slot).toBe('field');
+        expect(titled.selector).toBe("xpath=//*[@title='产品']");
+
+        // Nothing stable to point at stays a frozen option, which is what the host does on null.
+        expect(recordedSelectSlot({event: 'select', value: 'Patio'}, {})).toBeNull();
+        expect(recordedSelectSlot({event: 'change', instanceName: 'Name', value: 'Patio'}, {})).toBeNull();
     });
 
     it('knows the oId family the form and window renderers use', () => {
